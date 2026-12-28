@@ -103,7 +103,7 @@ class PlanBoard extends Page
                     Select::make('engine')->label('計画のエンジン')->options(fn () => app(Planner::class)->engines())->selectablePlaceholder(false)->live()
                         ->default(fn () => array_key_exists(app(Planner::class)->engineName(), app(Planner::class)->engines()) ? app(Planner::class)->engineName() : 'builtin')
                         ->visible(fn () => count(app(Planner::class)->engines()) > 1)
-                        ->helperText('内蔵＝前から詰める（一瞬）。OR-Tools＝なるべく動かさない・段取りを減らす（15秒まで）。frePPLe＝材料が入る日に合わせ、期限から逆算して置く（30秒ほど）。'),
+                        ->helperText('内蔵＝前から詰める（一瞬）。OR-Tools＝なるべく動かさない・段取りを減らす（15秒まで）。frePPLe＝材料が入る日に合わせ、期限から逆算して置く（15秒ほど）。'),
                     Select::make('mode')->label('組み直し方')->options(\App\Models\PlanRun::MODES)->default('keep')->selectablePlaceholder(false)
                         ->visible(fn ($get) => ($get('engine') ?: app(Planner::class)->engineName()) === 'ortools')
                         ->helperText('「なるべく動かさない」は、当たる所だけを動かします。「段取りを減らして並べ直す」は、同じ段取りの組を続けるように全体を並べ直します。どちらも、期限に遅れないことを先にします。'),
