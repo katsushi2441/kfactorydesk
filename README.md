@@ -86,6 +86,7 @@ php artisan kfactorydesk:mcp-call                # AI の入口（SSH）
 https://proto.exbridge.jp/kfactorydesk/ （架空の紙器の工場「くらげ紙器」のデータ・1時間ごとに元に戻る）
 
 `bash deploy/deploy_demo.sh` で置く（本体 `~/kfactorydesk_demo_app`・ログインの値は `aixec/.env` の `KFACTORYDESK_DEMO_PASSWORD`）。
+デモのいつものエンジンは内蔵。OR-Tools と frePPLe は、このサーバー（0.3）で動いているものに、heteml の出口の番地からだけ通す入口（`deploy/nginx-kfactorydesk-engines.conf` → `/etc/nginx/conf.d/kfactorydesk-engines.conf`・18414 と 18415）でつなぎ、「組み直す」の窓で選ぶ。接続先と合言葉は `aixec/.env` の `KFACTORYDESK_DEMO_ORTOOLS_*`・`KFACTORYDESK_DEMO_FREPPLE_*`。入口やサービスが止まっているときは選択に出ず、内蔵だけで動く。frePPLe は手元の開発と同じ1つを使うので、手元で frePPLe の試験をしている間にデモで frePPLe を選ぶと、計画が混ざることがある。
 kdeck のゴール `kfactorydesk-demo-reset`（`kurage_web/backend/kfactorydesk_demo_reset_jobs.py`）が1時間ごとに見本へ戻す。
 説明ページの画面は、見本を入れ直した直後に `/usr/bin/python3 scripts/demo_screens.py <URL> <デモのパスワード>` で撮り直す（`demo/img/`）。
 
@@ -126,7 +127,7 @@ cp kfactorydesk-solver.service ~/.config/systemd/user/ && systemctl --user enabl
   - 何も変えずにもう一度組み直すと、動く工程は 0 件。
   - 印刷機を1日止めたときは、内蔵と同じ 26 件が動いた（計画が前に詰まっていて、止めた分がそのまま後ろへ伝わるため）。
   - 段取りを減らして並べ直すと、段取りの合計が減る（見本で 120 分）。解く時間は15秒まで。
-- 別のサーバーの本体から使うときは、TLS の入口を前に置く（見本 `solver/nginx-18414.conf.sample`）。合言葉は必ず入れる。
+- 別のサーバーの本体から使うときは、TLS の入口を前に置く（例 `deploy/nginx-kfactorydesk-engines.conf`）。合言葉は必ず入れる。
 
 ## frePPLe（計画のエンジン・入れるときだけ）
 
@@ -137,7 +138,7 @@ cd frepple && printf 'FREPPLE_DB_PASSWORD=%s\n' "$(openssl rand -hex 16)" > .env
 ```
 
 - frePPLe の管理者（admin）のはじめのパスワードは admin。動かしたらすぐ変える。
-- frePPLe の `/etc/frepple/djangosettings.py` の SECRET_KEY は、配られているイメージの既定の値。外から見える所に出すなら変える。
+- frePPLe の `/etc/frepple/djangosettings.py` の SECRET_KEY は、配られているイメージの既定の値。外から見える所に出すなら変える（このサーバーの分は 2026-12-28 に乱数に変えた）。
 - 2026-12-28 に frePPLe 10.0 で確かめたこと（`frepple/spike/spike1.py`）:
   - 工程ごとの計画は `/api/input/workorder/` で読める（機械・開始・終了・どの受注のぶんか）。
   - 工程の並び（routing）を先に入れないと、工程（子）が入らない。

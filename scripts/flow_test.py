@@ -66,6 +66,17 @@ with sync_playwright() as p:
         ok('OR-Tools: 段取りを減らして並べ直すと、減った分が出る', m and '（OR-Tools・' in body and '段取りを減らして並べ直す' in body, m.group(0) if m else ''); shot(pg, '05b_packed')
     else:
         pg.keyboard.press('Escape'); pg.wait_for_timeout(700)
+    # frePPLe がつながる所では、窓で frePPLe を選んで組み直す（1分ほど。材料の手配に発注の案が出る）
+    pg.click('button:has-text("組み直す")'); pg.wait_for_timeout(900)
+    eng = pg.locator('.fi-modal select:has(option[value="builtin"])')
+    if eng.count() and pg.locator('.fi-modal select option[value="frepple"]').count():
+        eng.first.select_option('frepple'); pg.wait_for_timeout(1200)
+        ok('frePPLe を選ぶと、組み直し方は出ない', pg.locator('.fi-modal select:has(option[value="pack"])').count() == 0)
+        pg.locator('.fi-modal input[type="text"]').first.fill('材料を見て組む（試験）')
+        pg.locator('.fi-modal button[type=submit]').first.click(); pg.wait_for_function("() => document.body.innerText.includes('理由: 材料を見て組む（試験）')", timeout=240000); pg.wait_for_timeout(1500)
+        ok('frePPLe: 窓から選んで組み直せる', '（frePPLe・' in pg.inner_text('body')); shot(pg, '05d_frepple')
+    else:
+        pg.keyboard.press('Escape'); pg.wait_for_timeout(700)
     # 確定
     pg.locator('tr[wire\\:click^="pick("]').first.click(); pg.wait_for_timeout(900)
     lk = pg.locator('button:has-text("確定にする")'); ok('動いた工程を選ぶと、確定のボタンが出る', lk.count() == 1)

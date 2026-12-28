@@ -52,7 +52,24 @@ class Planner
         });
     }
 
+    /** 組み直しは同時に1つだけ（frePPLe は中身を空にして送り直すので、重なると壊れる。記録の前後もずれる） */
     public function replan(?string $reason = null, ?User $by = null, ?Carbon $now = null, ?string $mode = null, ?string $engine = null): PlanRun
+    {
+        @set_time_limit(300);   // frePPLe は1分ほどかかる
+        $lock = \Illuminate\Support\Facades\Cache::lock('kfactorydesk.replan', 300);
+        if (! $lock->get()) {
+            $e = in_array($engine, ['builtin', 'frepple', 'ortools'], true) ? $engine : $this->engineName();
+            return PlanRun::create(['at' => now(), 'user_id' => $by?->id, 'user_name' => $by?->name, 'engine' => $e, 'reason' => $reason, 'status' => 'failed',
+                'message' => 'ほかの人が組み直しているところです。少し待ってから、もう一度押してください。']);
+        }
+        try {
+            return $this->run($reason, $by, $now, $mode, $engine);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function run(?string $reason, ?User $by, ?Carbon $now, ?string $mode, ?string $engine): PlanRun
     {
         $now = ($now ?? now())->copy()->second(0);
         $engine = in_array($engine, ['builtin', 'frepple', 'ortools'], true) ? $engine : $this->engineName();
