@@ -1,0 +1,118 @@
+# Kurage Factory Desk（kfactorydesk）
+
+受注生産の工場の、受注 → 工程の計画と実績 → 棚 → 出荷を、受注番号を軸にして1つにつなぐシステムです。
+計画の変更が入ったら「組み直す」を押すと、どの工程が前と後でどう動いたかが一覧で出ます。現場はバーコードを読んで、実績・棚・積み込みを入れます。
+Laravel 13 ＋ Filament 5（どちらも MIT）で作り、PHP 8.3 と SQLite で動きます（Kurage 勤怠管理・Kurage Order Desk と同じ作り）。自社のサーバーに置いて使います。
+
+- 作り始め: 2026-12-28（名前はユーザーが kfactorydesk／Kurage Factory Desk に決定）
+- ログイン・社員マスタ・部署・アカウント・記録・AI の入口は、Kurage 勤怠管理（kattend）の作りをそのまま使っている
+
+## 考え方
+
+- **受注番号が鍵**。品番×数量で在庫を持つのではなく「この受注の何箱目がどの棚か」で持つ。看板・ラベル・棚・出荷は、受注番号でつながる。
+- **計画のエンジンは差しかえられる**。本体は受注・工程・機械を持ち、エンジンには「動かしてよい工程の開始と終了」だけを出させる。
+  - 内蔵（`builtin`）: 前詰め・有限能力。これだけで動く。
+  - frePPLe（`frepple`）: 別に動かしている frePPLe Community Edition（MIT）に REST API でつなぐ。frePPLe のコードは入れていない。
+- **組み直しは必ず差分を残す**。組み直すたびに、動いた工程の前と後の時刻を記録する（`plan_runs`・`plan_changes`）。
+- **着手・完了・確定の工程は動かさない**。確定は、計画ボードで帯を選んで付け外しする。
+- 表の呼び方は frePPLe にそろえてある（受注=demand／工程=operation／機械=resource）。
+
+## できること
+
+- **受注**: 受注番号・得意先・品名・数量・納期・出荷予定日・運送便・箱数・優先度。工程の型を選ぶと工程が写り、受注ごとに直せる。取り消しはできるが、消えない。
+- **工程**: 受注ごとに、順番・機械（か外注先）・段取り（分）・1個あたり（秒）・外注の引取日。かかる時間は「段取り＋数量×1個あたり」。
+- **計画ボード**: 機械ごとに、工程がいつからいつまで入っているかを帯で見せる（稼働の時間だけを横に並べる）。期限に遅れる受注は赤。
+  - 「組み直す」: 理由を書いて組み直す。動いた工程が、機械・受注番号・前・後・ずれで並ぶ。
+  - 「機械を止める」: 故障・点検の時間を入れる。組み直すと、その時間を避けて並べ直す。
+  - 帯を選ぶと、確定にする・外す。
+- **組み直しの記録**: いつ・だれが・理由・エンジン・動いた工程の数・遅れる受注の数。
+- **出荷の予定**: 日ごとに、受注が完成したか・箱がどの棚に何箱あるか・何箱積んだか。出荷予定日を過ぎて積んでいない受注は一番上。
+- **現場（バーコード）**: スマホの幅で使える。バーコードリーダー（キーボードとして番号と Enter を送るもの）をそのまま使える。
+  - 調べる: 棚番・現物のラベル・看板・受注番号を読むと、いまの状態が出る。
+  - 棚に入れる・移す: 棚番を読んでから、現物のラベルを続けて読む。
+  - 工程の実績: 看板を読んで、着手・完了を押す。最後の工程を完了にすると受注が完成になり、箱の数だけ現物ができる。
+  - 積み込み: 現物のラベルを読む。受注の箱が全部そろうと出荷済みになる。
+- **棚の現物**: どの棚に何があるかの一覧（棚・受注番号・得意先・出荷予定で絞る）。
+- **看板・ラベル・棚番の印刷**: CODE39 のバーコードつき。看板＝受注番号＋工程の番号2桁／製品ラベル＝受注番号＋箱番2桁。
+- **マスタ**: 機械・外注先／工程の型／得意先／棚。
+- **立場**: 担当（現場の読み取り・見るだけ）／責任者（受注・工程・計画・マスタ）／管理者（社員・アカウント・記録）。
+- **記録**: 受注・計画の組み直し・工程の実績・棚・出荷・社員とアカウントの変更を、時刻と名前つきで残す（消せない）。移動の記録も消せない。
+- **AI の入口（MCP）**: 読むだけ。`factory_orders`・`factory_order`・`factory_where`・`factory_shipments`・`factory_plan_runs`。
+
+## まだ無いもの（2026-12-28）
+
+- 祝日・会社の休みのカレンダー（稼働は曜日と時刻だけ）。機械ごとの稼働時間の違い・交替勤務。
+- 段取りを減らす並べ方（同じ品種を続ける）。前の計画からなるべく動かさない組み直し。→ OR-Tools の版で足す予定。
+- 材料・在庫を見た計画（frePPLe の版でも、いまは機械の能力だけを送っている）。
+- 計画ボードで帯をドラッグして動かす手直し（いまは確定の付け外しと組み直しだけ）。
+- frePPLe の版では、外注の引取日を見ていない。frePPLe は納期から逆算して置くので、内蔵の版（前詰め）とは並びが大きく変わる。
+- 数量の一部だけの完成・出荷（分納）。不良・やり直し。
+- 元の基幹システムとの取り込み（CSV・API）。
+- iPhone のカメラでの読み取り（カメラは、ブラウザが BarcodeDetector を持つ Android の Chrome などだけ。iPhone はリーダーか手入力）。
+- 自動の試験（`php artisan test`）。いまあるのは、画面を操作する試験 `scripts/flow_test.py`。
+
+## 設定（.env）
+
+```
+KFACTORYDESK_WORK_START=08:00        # 稼働の時間（計画はこの中にだけ置く）
+KFACTORYDESK_WORK_END=17:00
+KFACTORYDESK_WORKDAYS=1,2,3,4,5      # 0=日 … 6=土
+KFACTORYDESK_ENGINE=builtin          # builtin=内蔵／frepple=frePPLe
+KFACTORYDESK_FREPPLE_URL=            # 例 http://127.0.0.1:18410
+KFACTORYDESK_FREPPLE_USER=
+KFACTORYDESK_FREPPLE_PASSWORD=
+```
+
+## コマンド
+
+```sh
+php artisan kfactorydesk:make-admin A0001 "山田 太郎" admin@example.co.jp   # 最初の管理者を作る（パスワードは1回だけ表示）
+php artisan kfactorydesk:demo-seed [--fresh]     # 架空の紙器の工場「くらげ紙器」の見本を入れる（--fresh は全部消して入れ直す。デモ専用）
+php artisan kfactorydesk:replan [--reason=…] [--show]   # 計画を組み直す（--show で機械ごとの計画を出す）
+php artisan kfactorydesk:replan --ping           # frePPLe につながるかを確かめる
+php artisan kfactorydesk:mcp-call                # AI の入口（SSH）
+```
+
+## デモ
+
+https://proto.exbridge.jp/kfactorydesk/ （架空の紙器の工場「くらげ紙器」のデータ・1時間ごとに元に戻る）
+
+`bash deploy/deploy_demo.sh` で置く（本体 `~/kfactorydesk_demo_app`・ログインの値は `aixec/.env` の `KFACTORYDESK_DEMO_PASSWORD`）。
+kdeck のゴール `kfactorydesk-demo-reset`（`kurage_web/backend/kfactorydesk_demo_reset_jobs.py`）が1時間ごとに見本へ戻す。
+説明ページの画面は、見本を入れ直した直後に `/usr/bin/python3 scripts/demo_screens.py <URL> <デモのパスワード>` で撮り直す（`demo/img/`）。
+
+## 開発
+
+手元の PHP は 8.1 なので、Docker で動かす（イメージは kattend と同じ `deploy/dev.Dockerfile`）。
+
+```sh
+docker build -t kexpense-dev -f deploy/dev.Dockerfile deploy
+R="docker run --rm -u $(id -u):$(id -g) --network host -v $PWD/app:/app -w /app kexpense-dev"
+$R composer install
+$R php artisan migrate:fresh --force
+$R php artisan kfactorydesk:demo-seed --fresh
+docker run -d --name kfactorydesk-dev -u $(id -u):$(id -g) --network host -v $PWD/app:/app -w /app kexpense-dev php artisan serve --host=127.0.0.1 --port=18412
+/usr/bin/python3 scripts/flow_test.py http://127.0.0.1:18412 <デモのパスワード>   # 画面を操作して30項目を確かめる。画面は outputs/screens/
+```
+
+## frePPLe（計画のエンジン・入れるときだけ）
+
+`frepple/docker-compose.yml` で、frePPLe Community Edition と PostgreSQL を動かす（入口は 127.0.0.1 だけ）。
+
+```sh
+cd frepple && printf 'FREPPLE_DB_PASSWORD=%s\n' "$(openssl rand -hex 16)" > .env && docker compose up -d
+```
+
+- frePPLe の管理者（admin）のはじめのパスワードは admin。動かしたらすぐ変える。
+- frePPLe の `/etc/frepple/djangosettings.py` の SECRET_KEY は、配られているイメージの既定の値。外から見える所に出すなら変える。
+- 2026-12-28 に frePPLe 10.0 で確かめたこと（`frepple/spike/spike1.py`）:
+  - 工程ごとの計画は `/api/input/workorder/` で読める（機械・開始・終了・どの受注のぶんか）。
+  - 工程の並び（routing）を先に入れないと、工程（子）が入らない。
+  - 機械の割り当て（operationresource）は、まとめて送ると重複と誤って判定される。1件ずつ送る。
+  - まとめての PUT は、あるものの上書きだけ（無いものは作らない）。新しく作るのは POST。
+  - 空にするのは `/execute/api/empty/?all=1`。設定の値（parameter）も消える。
+- 本体は、組み直すたびに frePPLe を空にして、いまの受注・工程・機械・稼働の時間を送り直す。frePPLe はこのシステム専用に1つ動かす。
+
+## ライセンス
+
+MIT（[LICENSE](LICENSE)）。

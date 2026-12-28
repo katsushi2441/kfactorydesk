@@ -1,0 +1,37 @@
+# kfactorydesk の計画のエンジン（frePPLe Community Edition・MIT）と、その PostgreSQL。
+# 入口は 127.0.0.1 だけに出す（外から直接は見せない。本体が API で呼ぶ）。
+name: kfactorydesk-frepple
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: frepple
+      POSTGRES_PASSWORD: ${FREPPLE_DB_PASSWORD}
+      POSTGRES_DB: postgres
+    volumes:
+      - ./pgdata:/var/lib/postgresql/data
+  frepple:
+    image: ghcr.io/frepple/frepple-community:latest
+    restart: unless-stopped
+    depends_on: [db]
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: frepple
+      POSTGRES_PASSWORD: ${FREPPLE_DB_PASSWORD}
+      FREPPLE_TIME_ZONE: Asia/Tokyo
+    ports:
+      - "127.0.0.1:${FREPPLE_PORT:-18410}:80"
+    volumes:
+      - frepple_etc:/etc/frepple
+      - frepple_log:/var/log/frepple
+volumes:
+  frepple_etc:
+  frepple_log:
+# このマシンは Docker の既定の番地を使い切っているので、番地を決めておく（別のマシンでは消してよい）。
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 10.184.3.0/24

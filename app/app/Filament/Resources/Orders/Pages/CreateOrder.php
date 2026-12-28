@@ -1,0 +1,27 @@
+<?php
+
+namespace App\Filament\Resources\Orders\Pages;
+
+use App\Filament\Resources\Orders\OrderResource;
+use App\Models\OrderStep;
+use App\Models\Routing;
+use Filament\Resources\Pages\CreateRecord;
+
+class CreateOrder extends CreateRecord
+{
+    protected static string $resource = OrderResource::class;
+
+    /** 工程を1つも入れずに型を選んだときは、型の工程を写す */
+    protected function afterCreate(): void
+    {
+        $rid = $this->data['routing_id'] ?? null;
+        if ($rid && $this->record->steps()->count() === 0 && ($r = Routing::with('steps')->find($rid))) {
+            foreach ($r->steps as $s) {
+                OrderStep::create(['order_id' => $this->record->id, 'seq' => $s->seq, 'name' => $s->name, 'resource_id' => $s->resource_id,
+                    'setup_minutes' => $s->setup_minutes, 'seconds_per_unit' => $s->seconds_per_unit]);
+            }
+        }
+    }
+
+    protected function getRedirectUrl(): string { return OrderResource::getUrl('edit', ['record' => $this->record]); }
+}
