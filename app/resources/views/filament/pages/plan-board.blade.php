@@ -73,7 +73,7 @@
             @foreach ($rows as $row)
                 <div style="display:flex;border-bottom:1px solid #eef2f7">
                     <div style="width:150px;flex:none;padding:10px;font-size:13.5px"><b>{{ $row['machine']->name }}</b><div style="font-size:11.5px;color:#94a3b8">{{ $row['machine']->code }}@if($row['machine']->kind === 'outside')・外注@endif</div></div>
-                    <div data-row="{{ $row['machine']->id }}" style="flex:1;position:relative;height:54px;background-image:linear-gradient(to right,#e2e8f0 1px,transparent 1px);background-size:{{ 100 / $n }}% 100%">
+                    <div @if ($row['machine']->kind === 'side') data-side-row="{{ $row['machine']->id }}" @else data-row="{{ $row['machine']->id }}" @endif style="flex:1;{{ $row['machine']->kind === 'side' ? 'background-color:#fffbeb;' : '' }}position:relative;height:54px;background-image:linear-gradient(to right,#e2e8f0 1px,transparent 1px);background-size:{{ 100 / $n }}% 100%">
                         @foreach ($row['stops'] as $st)
                             <div title="{{ $st['tip'] }}" style="position:absolute;top:0;bottom:0;left:{{ $st['left'] }}%;width:{{ $st['width'] }}%;background:repeating-linear-gradient(45deg,#cbd5e1,#cbd5e1 4px,#f1f5f9 4px,#f1f5f9 8px);opacity:.85">
                                 @if ($canPlan)<button type="button" wire:click="removeStop({{ $st['id'] }})" wire:confirm="この止める時間を消しますか" title="消す" style="position:absolute;top:1px;right:2px;font-size:11px;color:#475569;background:#fff;border-radius:4px;padding:0 4px">×</button>@endif
@@ -82,10 +82,10 @@
                         @if ($nowPos !== null)<div style="position:absolute;top:0;bottom:0;left:{{ $nowPos }}%;width:2px;background:#ef4444;z-index:3" title="いま"></div>@endif
                         @foreach ($row['bars'] as $i => $b)
                             @php [$bg, $fg] = $color($b); $sel = $picked === $b['id']; @endphp
-                            <button type="button" wire:click="pick({{ $b['id'] }})" title="{{ $b['tip'] }}" wire:key="bar-{{ $b['id'] }}-{{ $b['left'] }}-{{ $row['machine']->id }}" @if ($canPlan && $b['drag']) data-drag="{{ $b['id'] }}" @endif
-                                style="touch-action:none;{{ $canPlan && $b['drag'] ? 'cursor:grab;' : '' }}position:absolute;top:{{ $row['machine']->kind === 'outside' ? 6 + ($i % 3) * 15 : 9 }}px;height:{{ $row['machine']->kind === 'outside' ? 13 : 36 }}px;left:{{ $b['left'] }}%;width:{{ $b['width'] }}%;background:{{ $bg }};color:{{ $fg }};border-radius:5px;overflow:hidden;white-space:nowrap;font-size:11px;line-height:1.25;text-align:left;padding:1px 4px;z-index:2;
+                            <button type="button" wire:click="pick({{ $b['id'] }})" title="{{ $b['tip'] }}" wire:key="bar-{{ $b['id'] }}-{{ $b['left'] }}-{{ $row['machine']->kind }}{{ $row['machine']->id }}" @if ($canPlan && $b['drag']) data-drag="{{ $b['id'] }}" @endif
+                                style="touch-action:none;{{ $canPlan && $b['drag'] ? 'cursor:grab;' : '' }}position:absolute;top:{{ in_array($row['machine']->kind, ['outside', 'side'], true) ? 6 + ($i % 3) * 15 : 9 }}px;height:{{ in_array($row['machine']->kind, ['outside', 'side'], true) ? 13 : 36 }}px;left:{{ $b['left'] }}%;width:{{ $b['width'] }}%;background:{{ $bg }};color:{{ $fg }};border-radius:5px;overflow:hidden;white-space:nowrap;font-size:11px;line-height:1.25;text-align:left;padding:1px 4px;z-index:2;
                                 border:{{ $b['locked'] ? '2px solid #0f766e' : '1px solid rgba(15,23,42,.18)' }};{{ $b['moved'] ? 'border-bottom:3px solid #f59e0b;' : '' }}{{ $sel || $b['hl'] ? 'outline:3px solid #f97316;outline-offset:1px;z-index:4;' : '' }}">
-                                <b>{{ substr($b['no'], -4) }}</b> {{ $b['name'] }}@if($row['machine']->kind !== 'outside')<br>{{ $b['item'] }}@endif
+                                <b>{{ substr($b['no'], -4) }}</b> {{ $b['name'] }}@if(! in_array($row['machine']->kind, ['outside', 'side'], true))<br>{{ $b['item'] }}@endif
                             </button>
                         @endforeach
                     </div>
@@ -97,9 +97,9 @@
     @if ($pickedStep)
         <div style="background:#fff7ed;border:1px solid #fed7aa;border-radius:12px;padding:12px 16px;display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;font-size:14px">
             <div><b>{{ $pickedStep->order->no }}</b> {{ $pickedStep->order->item_name }}（{{ $pickedStep->order->customer?->name }}）</div>
-            <div>工程 <b>{{ $pickedStep->name }}</b>・{{ $pickedStep->resource?->name }}・{{ $pickedStep->minutes() }} 分</div>
+            <div>工程 <b>{{ $pickedStep->name }}</b>・{{ $pickedStep->resource?->name }}・{{ $pickedStep->minutes() }} 分@if ($pickedStep->sideIds())・使う人・金型: {{ collect($pickedStep->sideIds())->map(fn ($id) => $sideNames[$id] ?? null)->filter()->implode('、') }}@endif</div>
             <div>計画 {{ $pickedStep->plan_start?->format('n/j H:i') }}〜{{ $pickedStep->plan_end?->format('n/j H:i') }}</div>
-            <div>期限 {{ $pickedStep->order->deadline()->format('n/j H:i') }}</div>
+            <div>期限 {{ $pickedStep->part()->deadline()->format('n/j H:i') }}</div>
             <div>{{ $pickedStep->statusLabel() }}@if($pickedStep->locked)・確定@endif</div>
             <div style="margin-left:auto;display:flex;gap:8px">
                 @if ($canPlan && $pickedStep->status === 'todo')
@@ -128,7 +128,7 @@
             <b>このままだと期限に遅れる受注 {{ $late->count() }} 件</b>
             <ul style="margin:6px 0 0;padding-left:18px">
                 @foreach ($late as $o)
-                    <li><a href="{{ url('/admin/plan-board?order='.$o->no) }}" style="text-decoration:underline">{{ $o->no }}</a> {{ $o->item_name }}（{{ $o->customer?->name }}）: 計画の終わり {{ $o->planEnd()?->format('n/j H:i') }}・期限 {{ $o->deadline()->format('n/j H:i') }}</li>
+                    <li><a href="{{ url('/admin/plan-board?order='.$o->no) }}" style="text-decoration:underline">{{ $o->partLabel() }}</a> {{ $o->item_name }}（{{ $o->customer?->name }}）: 計画の終わり {{ $o->planEnd()?->format('n/j H:i') }}・期限 {{ $o->deadline()->format('n/j H:i') }}</li>
                 @endforeach
             </ul>
         </div>

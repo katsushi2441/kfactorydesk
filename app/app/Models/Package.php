@@ -22,6 +22,8 @@ class Package extends Model
 
     public function order(): BelongsTo { return $this->belongsTo(Order::class); }
 
+    public function lot(): BelongsTo { return $this->belongsTo(OrderLot::class, 'lot_id'); }
+
     public function rack(): BelongsTo { return $this->belongsTo(Rack::class); }
 
     public function moves(): HasMany { return $this->hasMany(PackageMove::class)->orderByDesc('at'); }
@@ -54,7 +56,16 @@ class Package extends Model
         $m = PackageMove::create(['package_id' => $this->id, 'at' => now(), 'type' => 'ship', 'from_rack_id' => $from,
             'user_id' => $by?->id, 'user_name' => $by?->name]);
         $o = $this->order;
-        if ($this->kind === 'product' && ! $o->packages()->where('kind', 'product')->whereNull('shipped_at')->exists()) {
+        $all = ! $o->packages()->where('kind', 'product')->whereNull('shipped_at')->exists();
+        if ($this->kind === 'product' && $this->lot_id && ($l = $this->lot)) {
+            // ロットに分けた受注: そのロットの箱を全部積んだらロットが出荷済み。受注は、全部のロットを出してから
+            if (! $l->packages()->where('kind', 'product')->whereNull('shipped_at')->exists()) {
+                $l->update(['status' => 'shipped', 'shipped_at' => now()]);
+                AuditLog::note('ship', '出荷済み: '.$o->label().'（'.$l->label().'）', $by, 'order:'.$o->id);
+            }
+            $all = ! $o->lots()->where('status', '!=', 'shipped')->exists();
+        }
+        if ($this->kind === 'product' && $all) {
             $o->update(['status' => 'shipped', 'shipped_at' => now()]);
             AuditLog::note('ship', '出荷済み: '.$o->label(), $by, 'order:'.$o->id);
         }

@@ -13,5 +13,5 @@ class RoutingStep extends Model
 
     public function resource(): BelongsTo { return $this->belongsTo(Machine::class, 'resource_id'); }
 
-    protected function casts(): array { return ['resource_options' => 'array']; }
+    protected function casts(): array { return ['resource_options' => 'array', 'side_resource_ids' => 'array']; }
 }

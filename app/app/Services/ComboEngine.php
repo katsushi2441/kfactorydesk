@@ -54,10 +54,9 @@ class ComboEngine
         // 発注の案: その材料を使う受注の、最初に動かす工程の始まりに間に合うように入る
         $firstStart = [];
         foreach ($orders as $ord) {
-            foreach ($ord->steps as $s) {
-                if (isset($plan[$s->id])) {
+            foreach ($ord->steps as $s) {   // ロットに分けた受注は、一番早いロットの始まり
+                if (isset($plan[$s->id]) && (! isset($firstStart[$ord->no]) || $plan[$s->id][0]->lt($firstStart[$ord->no]))) {
                     $firstStart[$ord->no] = $plan[$s->id][0];
-                    break;
                 }
             }
         }

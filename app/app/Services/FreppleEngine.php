@@ -265,7 +265,7 @@ class FreppleEngine
                 $name = $o->no.'/'.$s->seq;
                 $bySeq[$name] = $s->id;
                 $op = ['name' => $name, 'type' => 'time_per', 'location' => self::LOC, 'owner' => $o->no, 'priority' => $s->seq,
-                    'duration' => $this->dur($s->setup_minutes * 60), 'duration_per' => $this->dur((float) $s->seconds_per_unit)];
+                    'duration' => $this->dur($s->setup_minutes * 60), 'duration_per' => $this->dur((float) $s->seconds_per_unit * ($s->lot_id && $s->lot && $o->quantity > 0 ? $s->lot->quantity / $o->quantity : 1))];   // ロットの工程は、ロットの数量の分だけ
                 $notBefore = $this->later($i === 0 ? $fence[$o->id] : $now, $after[$s->id] ?? null);
                 if (! $this->materialsOnly && $notBefore->gt($now)) {
                     // fence は稼働の時間で数えられる（暦の時間で渡すと、その分だけ遅くなる。frePPLe 10.0 で実測）

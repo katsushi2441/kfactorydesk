@@ -156,6 +156,38 @@ with sync_playwright() as p:
     ok('休みの日: 休みにした日が計画の横軸から消える', had and head not in body, head)
     ok('休みの日: 休みにした日に工程が置かれない', m and int(m.group(1)) > 0 and ('%d/%d 0' % (d.month, d.day)) not in tail.split('このままだと')[0].replace('〜', ' ').split('前')[-1] if m else False, m.group(0) if m else '')
     shot(pg, '16_holiday')
+    # 人・金型: マスタにあり、計画ボードに行が出る。同時に1つだけの人・金型の行では、帯が重ならない
+    ok('人・金型: マスタに並ぶ', go(pg, '/admin/side-resources') == 200 and '打抜・貼りの担当' in pg.inner_text('body') and '特色のローラー' in pg.inner_text('body'))
+    go(pg, '/admin/plan-board')
+    side = pg.evaluate("""() => [...document.querySelectorAll('[data-side-row]')].map(r => { const bs = [...r.querySelectorAll('button')].map(b => [parseFloat(b.style.left), parseFloat(b.style.left) + parseFloat(b.style.width)]).sort((a, b) => a[0] - b[0]); let ov = 0; for (let i = 1; i < bs.length; i++) if (bs[i][0] < bs[i - 1][1] - 0.3) ov++; return [bs.length, ov]; })""")
+    ok('人・金型: 計画ボードに行が出て、同時に1つの人・金型は重ならない', len(side) == 3 and side[0][0] > 0 and side[0][1] == 0 and side[2][1] == 0, side); shot(pg, '17_side')
+    # 分納: 見本の受注 0016 は2ロット。出荷の予定にロットごとの行が出る。受注の画面にロットが並ぶ
+    go(pg, '/admin/shipments?from=' + datetime.datetime.now().strftime('%Y-%m-%d')); pg.wait_for_timeout(500)
+    seen = set()
+    for _ in range(4):
+        body = pg.inner_text('body')
+        for k in ('ロット1（分納）', 'ロット2（分納）'):
+            if k in body: seen.add(k)
+        if len(seen) == 2: break
+        pg.click('button:has-text("次の週")'); pg.wait_for_timeout(1200)
+    ok('分納: 出荷の予定に、ロットごとの行が出る（出荷の日はロットごと）', len(seen) == 2, sorted(seen)); shot(pg, '18_lots_ship')
+    # 受注 0015 を、画面からロットに分ける（半分ずつ）→ 工程がロットごとに増え、計画に入る → やめて元に戻す
+    go(pg, '/admin/orders/15/edit')
+    n0 = pg.locator('input[id*="steps"][id$="name"]').count()
+    pg.click('button:has-text("ロットに分ける（分納）")'); pg.wait_for_timeout(900)
+    pg.locator('.fi-modal button[type=submit]').first.click()
+    try: pg.wait_for_function("() => document.body.innerText.includes('ロットに分けました')", timeout=120000)
+    except Exception: pass
+    pg.wait_for_timeout(2500); go(pg, '/admin/orders/15/edit'); body = pg.inner_text('body')
+    n1 = pg.locator('input[id*="steps"][id$="name"]').count()
+    ok('分納: 画面からロットに分けると、工程がロットごとになる', 'ロット（分納）' in body and n0 > 0 and n1 == n0 * 2 and pg.locator('button:has-text("ロットをやめる")').count() == 1, (n0, n1))
+    go(pg, '/admin/plan-board?order=' + ym + '0015'); ok('分納: 分けたロットの工程が計画に入る', pg.locator('[data-row] button[title*="' + ym + '0015"][title*="（ロット2）"]').count() >= 1)
+    go(pg, '/admin/orders/15/edit'); pg.click('button:has-text("ロットをやめる")'); pg.wait_for_timeout(900)
+    pg.locator('.fi-modal button[type=submit]').first.click()
+    try: pg.wait_for_function("() => document.body.innerText.includes('1つの受注に戻しました')", timeout=120000)
+    except Exception: pass
+    pg.wait_for_timeout(2500); go(pg, '/admin/orders/15/edit')
+    ok('分納: ロットをやめると、1つの流れに戻る', pg.locator('input[id*="steps"][id$="name"]').count() == n0 and 'ロット（分納）' not in pg.inner_text('body'))
     pg.close()
 
     # 現場（スマホの幅）: 担当で入る
@@ -184,6 +216,19 @@ with sync_playwright() as p:
     scan(pg, ym + '000910'); pg.locator('button:has-text("着手")').last.click(); pg.wait_for_timeout(1200)
     body = (go(pg, '/admin/procurement'), pg.inner_text('body'))
     ok('材料: 着手すると在庫から引かれる', body[0] == 200 and '49,700 枚' in body[1] and '61,800' in body[1] and pg.locator('button:has-text("受け入れる")').count() == 0, re.findall(r'M001[^\n]*\n?[^\n]*', body[1])[:1])
+    # 分納: 受注 0016 のロット1（工程 10・20・30・40）を完了にすると、ロット1の箱だけができる。積むとロット1だけ出荷済みで、受注は出荷済みにならない
+    go(pg, '/admin/floor')
+    pg.click('button:has-text("調べる")'); pg.wait_for_timeout(600)
+    scan(pg, ym + '001611'); ok('分納: 2つ目のロットの看板を読める', 'ロット2' in pg.inner_text('body') and '5,000' in pg.inner_text('body'))
+    pg.click('button:has-text("工程の実績")'); pg.wait_for_timeout(600)
+    for q in ('10', '20', '30', '40'):
+        scan(pg, ym + '0016' + q); pg.locator('button:has-text("完了")').last.click(); pg.wait_for_timeout(1100)
+    pg.click('button:has-text("調べる")'); pg.wait_for_timeout(600)
+    scan(pg, ym + '001601'); b1 = pg.inner_text('body'); scan(pg, ym + '001602'); b2 = pg.inner_text('body')
+    ok('分納: できあがったロットの箱だけができる', 'ラベル ' + ym + '001601' in b1 and 'ロット1' in b1 and '登録がありません' in b2)
+    pg.click('button:has-text("積み込み")'); pg.wait_for_timeout(600); scan(pg, ym + '001601')
+    pg.click('button:has-text("調べる")'); pg.wait_for_timeout(600); scan(pg, ym + '0016'); body = pg.inner_text('body')
+    ok('分納: 先のロットだけ出荷済みになり、受注は残る', re.search(r'ロット1: [^\n]*出荷済み', body) is not None and re.search(r'ロット2: [^\n]*(受注|製造中)', body) is not None and '・製造中' in body, [l for l in body.split('\n') if 'ロット' in l][:2]); shot(pg, '19_lot_shipped')
     ok('担当は計画を直すボタンが出ない', go(pg, '/admin/plan-board') == 200 and pg.locator('button:has-text("組み直す")').count() == 0)
     ok('担当はマスタに入れない', go(pg, '/admin/machines') == 403)
     pg.close(); b.close()

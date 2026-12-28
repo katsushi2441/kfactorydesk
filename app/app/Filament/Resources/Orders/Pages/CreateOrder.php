@@ -18,7 +18,7 @@ class CreateOrder extends CreateRecord
         if ($rid && $this->record->steps()->count() === 0 && ($r = Routing::with(['steps', 'materials'])->find($rid))) {
             foreach ($r->steps as $s) {
                 OrderStep::create(['order_id' => $this->record->id, 'seq' => $s->seq, 'name' => $s->name, 'resource_id' => $s->resource_id,
-                    'setup_minutes' => $s->setup_minutes, 'seconds_per_unit' => $s->seconds_per_unit, 'setup_key' => $s->setup_key, 'setup_minutes_same' => $s->setup_minutes_same, 'resource_options' => $s->resource_options]);
+                    'setup_minutes' => $s->setup_minutes, 'seconds_per_unit' => $s->seconds_per_unit, 'setup_key' => $s->setup_key, 'setup_minutes_same' => $s->setup_minutes_same, 'resource_options' => $s->resource_options, 'side_resource_ids' => $s->side_resource_ids]);
             }
             if ($this->record->materials()->count() === 0) {
                 foreach ($r->materials as $m) {

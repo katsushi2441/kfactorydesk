@@ -83,7 +83,8 @@ class Tools
     {
         return ['no' => $o->no, 'customer' => $o->customer?->name, 'item' => $o->item_name, 'quantity' => $o->quantity, 'unit' => $o->unit,
             'due_date' => $o->due_date?->toDateString(), 'ship_date' => $o->ship_date?->toDateString(), 'carrier' => $o->carrier,
-            'status' => $o->statusLabel(), 'plan_end' => $o->planEnd()?->format('Y-m-d H:i'), 'late' => $o->isLate()];
+            'status' => $o->statusLabel(), 'plan_end' => $o->planEnd()?->format('Y-m-d H:i'), 'late' => $o->isLate()]
+            + ($o->lotPart() ? ['lot' => $o->lotPart()->lot_no] : []);
     }
 
     private static function orders(array $a): array
@@ -108,8 +109,10 @@ class Tools
         if (! $o) {
             throw new RuntimeException('その受注番号の受注はありません。');
         }
+        $sideNames = \App\Models\SideResource::pluck('name', 'id');
         $r = self::orderRow($o) + [
-            'steps' => $o->steps->map(fn ($s) => ['seq' => $s->seq, 'name' => $s->name, 'resource' => $s->resource?->name, 'minutes' => $s->minutes(), 'status' => $s->statusLabel(), 'locked' => $s->locked,
+            'lots' => $o->lots->map(fn ($l) => ['lot' => $l->lot_no, 'quantity' => $l->quantity, 'boxes' => $l->boxes, 'due_date' => $l->due_date->toDateString(), 'ship_date' => $l->ship_date?->toDateString(), 'status' => Order::STATUSES[$l->status] ?? $l->status])->all(),
+            'steps' => $o->steps->map(fn ($s) => ['seq' => $s->seq, 'name' => $s->name, 'lot' => $s->lot?->lot_no, 'people_and_dies' => array_values(array_filter(array_map(fn ($id) => $sideNames[$id] ?? null, $s->sideIds()))), 'resource' => $s->resource?->name, 'minutes' => $s->minutes(), 'status' => $s->statusLabel(), 'locked' => $s->locked,
                 'plan_start' => $s->plan_start?->format('Y-m-d H:i'), 'plan_end' => $s->plan_end?->format('Y-m-d H:i'),
                 'actual_start' => $s->actual_start?->format('Y-m-d H:i'), 'actual_end' => $s->actual_end?->format('Y-m-d H:i'), 'pickup_date' => $s->pickup_date?->toDateString()])->all(),
             'packages' => $o->packages->map(fn (Package $p) => self::packageRow($p))->all(),
@@ -140,7 +143,7 @@ class Tools
     {
         $from = self::date((string) ($a['from'] ?? now()->toDateString()));
         $to = self::date((string) ($a['to'] ?? \Illuminate\Support\Carbon::parse($from)->addDays(7)->toDateString()));
-        $rows = Order::with(['customer', 'steps', 'packages.rack'])->whereBetween('ship_date', [$from, $to])->where('status', '!=', 'cancelled')->orderBy('ship_date')->orderBy('no')->get()
+        $rows = \App\Filament\Pages\Shipments::between($from, $to)->map(fn ($r) => $r['o'])
             ->map(function (Order $o) {
                 $prod = $o->packages->where('kind', 'product');
                 return self::orderRow($o) + ['boxes' => $o->boxes, 'boxes_in_rack' => $prod->whereNotNull('rack_id')->count(), 'boxes_shipped' => $prod->whereNotNull('shipped_at')->count(),

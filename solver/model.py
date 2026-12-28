@@ -11,6 +11,7 @@
 入力:
   {"mode": "keep"|"pack", "time_limit": 秒, "quiet": 秒（この秒数のあいだ答えが良くならなければ切り上げる。0 か無しなら最後まで）,
    "machines": [{"id": 1, "finite": true, "blocks": [[開始, 終了], …]}],        # blocks=止める時間・動かさない工程がふさぐ時間
+   "tools": [{"id": 1, "capacity": 同時に使える数, "blocks": [[開始, 終了]]}],   # 人・金型。工程の "tools": [1] で使う
    "orders": [{"id": 1, "deadline": 分, "priority": 1〜9, "ready": 分,
                "steps": [{"id": 10, "machine": 1 か null（いまの機械）, "machines": [1, 2]（使える機械。無ければ machine だけ）, "run": 分, "setup": 分, "setup_same": 分 か null, "key": "組" か null,
                           "not_before": 分, "prev": 前の計画の開始（分）か null}]}]}
@@ -50,6 +51,8 @@ def solve(data: dict) -> dict:
 
     md = cp_model.CpModel()
     v = {}           # 工程の id => (段取りの始まり, 終わり, 段取りの分の変数か定数)
+    tools = {t['id']: t for t in data.get('tools') or []}
+    by_tool = {}     # 人・金型 => その工程の区間
     by_machine = {}  # 機械 => [(工程, 始まり, 終わり, 段取り, 区間, 段取りが減らせるか, その機械を使う印 か None)]
     chosen = {}      # 工程の id => {機械: 印}（使える機械が2台以上のとき）
     full_of = {}     # 段取りが減らせる工程の id => (段取りの変数, 全部の分, 続きの分)
@@ -77,6 +80,9 @@ def solve(data: dict) -> dict:
                 full_of[sid] = (su, full, int(same))
             size = su + int(s['run'])
             iv = md.NewIntervalVar(st, size, en, f'i{sid}')
+            for t in s.get('tools') or []:
+                if t in tools:
+                    by_tool.setdefault(t, []).append(iv)
             if prev_end is not None:
                 md.Add(st >= prev_end)
             prev_end = en
@@ -111,14 +117,35 @@ def solve(data: dict) -> dict:
         terms.append(w * late)
         terms.append(W_END * prev_end)
 
+    # 人・金型: 同時に使える数を超えて重ねない。動かさない工程が使う時間は、その分だけ先にふさぐ
+    for tid, ivs in by_tool.items():
+        cap = max(1, int(tools[tid].get('capacity') or 1))
+        demands = [1] * len(ivs)
+        blocks = [(int(a), int(b)) for a, b in tools[tid].get('blocks') or [] if int(b) > int(a)]
+        ev = sorted({x for a, b in blocks for x in (a, b)})
+        for k, (a, b) in enumerate(zip(ev, ev[1:])):
+            c = sum(1 for x, y in blocks if x <= a and y >= b)
+            if c:
+                ivs.append(md.NewIntervalVar(a, b - a, b, f't{tid}_{k}'))
+                demands.append(min(c, cap))
+        if cap == 1:
+            md.AddNoOverlap(ivs)
+        else:
+            md.AddCumulative(ivs, demands, cap)
+
     same_in = {sid: [] for sid in full_of}   # その工程の直前が同じ組、という並びの印（どの機械でも）
     no_circuit = set()
     for mid, rows in by_machine.items():
         ivs = [r[4] for r in rows]
-        for k, (a, b) in enumerate(machines[mid].get('blocks', [])):
-            a, b = int(a), int(b)
-            if b > a:
-                ivs.append(md.NewIntervalVar(a, b - a, b, f'b{mid}_{k}'))
+        # ふさがっている時間どうしが重なることがある（確定の工程が、止める時間をまたぐ など）。まとめてから入れる
+        merged = []
+        for a, b in sorted((int(a), int(b)) for a, b in machines[mid].get('blocks', []) if int(b) > int(a)):
+            if merged and a <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], b)
+            else:
+                merged.append([a, b])
+        for k, (a, b) in enumerate(merged):
+            ivs.append(md.NewIntervalVar(a, b - a, b, f'b{mid}_{k}'))
         md.AddNoOverlap(ivs)
         if not any(r[5] for r in rows):
             continue

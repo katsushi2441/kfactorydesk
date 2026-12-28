@@ -2,7 +2,9 @@
 
 namespace App\Services;
 
+use App\Models\Order;
 use App\Models\OrderStep;
+use App\Models\SideResource;
 use App\Models\Machine;
 use App\Models\ResourceStop;
 use Illuminate\Support\Carbon;
@@ -14,6 +16,8 @@ use Illuminate\Support\Collection;
  *  - 工程は順番どおり。前の工程が終わってから、機械が空く一番早い時刻に置く
  *  - 機械は同時に1件。止める時間（故障・点検）には置かない。稼働の時間の外には置かない
  *  - 着手・完了・確定の工程は動かさず、その時間は機械をふさぐ
+ *  - 人・金型は、同時に使える数を超えて重ねない
+ *  - ロットに分けた受注は、ロットごとに1件として扱う（期限はロットの出荷予定日）
  * 段取りを減らす並べ方（同じ品種を続ける）はしない。
  */
 class BuiltinEngine
@@ -29,6 +33,10 @@ class BuiltinEngine
         $outside = Machine::where('kind', 'outside')->pluck('id')->flip();
         $active = Machine::where('active', true)->pluck('id')->flip();
 
+        $orders = Order::chains($orders);
+        $cap = SideResource::where('active', true)->pluck('capacity', 'id');
+        $sbusy = [];   // 人・金型の id => [[開始, 終了], …]（秒）
+
         // 動かさない工程が機械をふさぐ時間
         foreach ($orders as $o) {
             foreach ($o->steps as $s) {
@@ -41,6 +49,9 @@ class BuiltinEngine
                     : ($s->plan_end?->getTimestamp() ?? $from);
                 if ($to > $from) {
                     $busy[$s->resource_id][] = [$from, $to];
+                    foreach ($s->sideIds() as $sid) {
+                        $sbusy[$sid][] = [$from, $to];
+                    }
                 }
             }
         }
@@ -63,14 +74,20 @@ class BuiltinEngine
                     continue;
                 }
                 $isOut = $s->resource_id && $outside->has($s->resource_id);
-                [$st, $en] = $this->place($cal, $busy[$s->resource_id] ?? [], $ready, $s->minutes(), $isOut);
+                $sides = [];
+                foreach ($s->sideIds() as $sid) {
+                    if ($cap->has($sid)) {
+                        $sides[] = [$sbusy[$sid] ?? [], max(1, (int) $cap[$sid])];
+                    }
+                }
+                [$st, $en] = $this->fit($cal, $busy[$s->resource_id] ?? [], $sides, $ready, $s->minutes(), $isOut);
                 $use = $s->resource_id;
                 // 使える機械が2台以上あれば、一番早く終わる機械にする（同じなら、いまの機械のまま）
                 foreach ($isOut ? [] : array_slice($s->candidates(), 1) as $rid) {
                     if ($outside->has($rid) || ! $active->has($rid)) {
                         continue;
                     }
-                    [$st2, $en2] = $this->place($cal, $busy[$rid] ?? [], $ready, $s->minutes(), false);
+                    [$st2, $en2] = $this->fit($cal, $busy[$rid] ?? [], $sides, $ready, $s->minutes(), false);
                     if ($en2->lt($en)) {
                         [$st, $en, $use] = [$st2, $en2, $rid];
                     }
@@ -82,6 +99,9 @@ class BuiltinEngine
                 if ($use && ! $isOut) {
                     $busy[$use][] = [$st->getTimestamp(), $en->getTimestamp()];
                 }
+                foreach ($s->sideIds() as $sid) {
+                    $sbusy[$sid][] = [$st->getTimestamp(), $en->getTimestamp()];
+                }
                 $out[$s->id] = [$st, $en, $use];
                 $ready = $en->copy();
             }
@@ -90,6 +110,27 @@ class BuiltinEngine
     }
 
     private function later(Carbon $a, ?Carbon $b): Carbon { return $b && $b->gt($a) ? $b->copy() : $a->copy(); }
+
+    /** 機械が空いていて、人・金型も足りる、一番早い時刻を探す。$sides は [[ふさがっている時間の一覧, 同時に使える数], …] */
+    private function fit(WorkCalendar $cal, array $busy, array $sides, Carbon $from, int $minutes, bool $outside): array
+    {
+        for ($i = 0; $i < 500; $i++) {
+            [$st, $en] = $this->place($cal, $busy, $from, $minutes, $outside);
+            $next = null;
+            foreach ($sides as [$list, $capacity]) {
+                $hits = array_filter($list, fn ($b) => $b[0] < $en->getTimestamp() && $b[1] > $st->getTimestamp());
+                if (count($hits) >= $capacity) {
+                    $free = min(array_column($hits, 1));   // 重なっているうち、一番早く空く時刻
+                    $next = $next === null ? $free : max($next, $free);
+                }
+            }
+            if ($next === null) {
+                return [$st, $en];
+            }
+            $from = Carbon::createFromTimestamp($next, $st->getTimezone());
+        }
+        return [$st, $en];
+    }
 
     /** 機械の空きの中で、一番早く置ける時刻を探す。外注先は能力を数えない（何件でも同時に出せる） */
     private function place(WorkCalendar $cal, array $busy, Carbon $from, int $minutes, bool $outside): array

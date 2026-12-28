@@ -34,4 +34,16 @@ assert all(r['steps'][str(k)][0] == (k - 1) * 150 and r['steps'][str(k)][3] == 1
 o = [{'id': k, 'deadline': 5000, 'priority': 5, 'ready': 0, 'steps': [alt(k, key)]} for k, key in enumerate(['A', 'B', 'A', 'B'], 1)]
 r = solve({'mode': 'pack', 'machines': M3, 'orders': o, 'time_limit': 8}); print(7, r['steps'], r['stats']['setup_minutes'])
 assert r['stats']['setup_minutes'] <= 20 + 5 + 20 + 5
+# 8. 人・金型: 2台の機械に1件ずつ。同じ人（同時に1）を使うので、重ならない
+M4 = [{'id': 1, 'finite': True, 'blocks': []}, {'id': 2, 'finite': True, 'blocks': []}]
+def tl(k, m): d = step(k, m, 100, 20); d['tools'] = [7]; return d
+o = [{'id': k, 'deadline': 5000, 'priority': 5, 'ready': 0, 'steps': [tl(k, k)]} for k in (1, 2)]
+r = solve({'mode': 'pack', 'machines': M4, 'tools': [{'id': 7, 'capacity': 1, 'blocks': []}], 'orders': o, 'time_limit': 5}); print(8, r['steps'])
+a, b = r['steps']['1'], r['steps']['2']; assert a[1] <= b[0] or b[1] <= a[0]
+# 9. 同時に2まで使えるなら、重なってよい。動かさない工程が 0〜50 を1つ使っていても、もう1つは空いている
+r = solve({'mode': 'pack', 'machines': M4, 'tools': [{'id': 7, 'capacity': 2, 'blocks': [[0, 50]]}], 'orders': o, 'time_limit': 5}); print(9, r['steps'])
+a, b = r['steps']['1'], r['steps']['2']; assert sorted([a[0], b[0]]) == [0, 50]
+# 10. 機械のふさがる時間どうしが重なっていても組める（確定の工程が、止める時間をまたぐとき）
+r = solve({'mode': 'keep', 'machines': [{'id': 1, 'finite': True, 'blocks': [[0, 100], [50, 200], [150, 180]]}], 'orders': [{'id': 1, 'deadline': 5000, 'priority': 5, 'ready': 0, 'steps': [step(1, 1, 50, 10)]}], 'time_limit': 5})
+print(10, r['steps']); assert r['steps']['1'][0] == 200
 print('ok')

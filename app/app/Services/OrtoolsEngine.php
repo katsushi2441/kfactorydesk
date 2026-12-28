@@ -3,6 +3,8 @@
 namespace App\Services;
 
 use App\Models\Machine;
+use App\Models\Order;
+use App\Models\SideResource;
 use App\Models\ResourceStop;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -42,8 +44,11 @@ class OrtoolsEngine
             $blocks[$st->resource_id][] = [$at($st->from_at), $at($st->to_at)];
         }
         $machines = Machine::where('active', true)->get()->keyBy('id');
+        $sides = SideResource::where('active', true)->get()->keyBy('id');
+        $sblocks = [];   // 人・金型の id => 動かさない工程が使う時間
         $payload = [];
-        foreach ($orders as $o) {
+        foreach (Order::chains($orders) as $o) {   // ロットに分けた受注は、ロットごとに1件
+            $oid = $o->id.(($lot = $o->lotPart()) ? 'L'.$lot->lot_no : '');
             $ready = $now->copy();
             $pick = null;
             $steps = [];
@@ -58,9 +63,12 @@ class OrtoolsEngine
                     if ($s->resource_id && ! $isOut && $to->gt($from)) {
                         $blocks[$s->resource_id][] = [$at($from), $at($to)];
                     }
+                    foreach ($s->sideIds() as $sid) {
+                        $sblocks[$sid][] = [$at($from), $at($to)];
+                    }
                     if ($steps) {
                         // 動かさない工程より前の工程は、その工程が始まるまでに終わらせる（別のまとまりとして渡す）
-                        $payload[] = ['id' => $o->id.'-'.$s->seq, 'deadline' => $at($from), 'priority' => (int) $o->priority, 'ready' => $at($ready), 'steps' => $steps];
+                        $payload[] = ['id' => $oid.'-'.$s->seq, 'deadline' => $at($from), 'priority' => (int) $o->priority, 'ready' => $at($ready), 'steps' => $steps];
                         $steps = [];
                     }
                     $ready = $this->later($ready, $to);
@@ -69,6 +77,7 @@ class OrtoolsEngine
                     $run = max(1, $s->minutes() - $setup);
                     $steps[] = ['id' => $s->id, 'machine' => $s->resource_id && isset($machines[$s->resource_id]) ? $s->resource_id : null,
                         'machines' => $isOut ? null : array_values(array_filter($s->candidates(), fn ($id) => isset($machines[$id]) && $machines[$id]->kind !== 'outside')),
+                        'tools' => array_values(array_filter($s->sideIds(), fn ($id) => isset($sides[$id]))),
                         'run' => $run, 'setup' => $setup,
                         'setup_same' => $s->setup_key !== null && $s->setup_key !== '' && $s->setup_minutes_same !== null ? min($setup, (int) $s->setup_minutes_same) : null,
                         'key' => $s->setup_key ?: null, 'not_before' => max($pick ? $at($pick) : 0, $mat ? $at($mat) : 0),
@@ -79,7 +88,7 @@ class OrtoolsEngine
                 $pick = $s->status !== 'done' && $isOut && $s->pickup_date ? $cal->align(Carbon::parse($s->pickup_date->toDateString().' 00:00')) : null;
             }
             if ($steps) {
-                $payload[] = ['id' => $o->id, 'deadline' => $at($o->deadline()), 'priority' => (int) $o->priority, 'ready' => $at($ready), 'steps' => $steps];
+                $payload[] = ['id' => $oid, 'deadline' => $at($o->deadline()), 'priority' => (int) $o->priority, 'ready' => $at($ready), 'steps' => $steps];
             }
         }
         if (! $payload) {
@@ -89,12 +98,16 @@ class OrtoolsEngine
         foreach ($machines as $m) {
             $ms[] = ['id' => $m->id, 'finite' => $m->kind !== 'outside', 'blocks' => array_values(array_filter($blocks[$m->id] ?? [], fn ($b) => $b[1] > $b[0]))];
         }
+        $ts = [];
+        foreach ($sides as $t) {
+            $ts[] = ['id' => $t->id, 'capacity' => max(1, (int) $t->capacity), 'blocks' => array_values(array_filter($sblocks[$t->id] ?? [], fn ($b) => $b[1] > $b[0]))];
+        }
         $limit = max(2, min(60, (int) config('kfactorydesk.ortools.seconds', 15)));
         $req = Http::acceptJson()->asJson()->timeout($limit + 30);
         if (($tk = (string) config('kfactorydesk.ortools.token')) !== '') {
             $req = $req->withToken($tk);
         }
-        $r = $req->post($url.'/solve', ['mode' => $this->mode, 'time_limit' => $limit, 'quiet' => (float) config('kfactorydesk.ortools.quiet', 3) * ($this->mode === 'pack' ? 2 : 1), 'machines' => $ms, 'orders' => $payload]);
+        $r = $req->post($url.'/solve', ['mode' => $this->mode, 'time_limit' => $limit, 'quiet' => (float) config('kfactorydesk.ortools.quiet', 3) * ($this->mode === 'pack' ? 2 : 1), 'machines' => $ms, 'tools' => $ts, 'orders' => $payload]);
         if (! $r->successful()) {
             throw new RuntimeException('OR-Tools のソルバーが計画を返しませんでした（HTTP '.$r->status().'）: '.mb_substr((string) ($r->json('error') ?? $r->body()), 0, 300));
         }

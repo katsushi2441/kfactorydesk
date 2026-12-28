@@ -97,7 +97,7 @@ class FloorScan extends Page
         return [
             $p->order->no.' '.$p->order->item_name.'（'.($p->order->customer?->name ?? '—').'）',
             $p->kindLabel().'・箱 '.$p->box_no.($p->quantity ? '・'.number_format($p->quantity).' '.$p->order->unit : ''),
-            '出荷予定 '.($p->order->ship_date?->format('n/j') ?? '—').'・'.($p->order->carrier ?? '便の指定なし'),
+            '出荷予定 '.((($p->lot?->ship_date) ?? $p->order->ship_date)?->format('n/j') ?? '—').($p->lot ? '（'.$p->lot->label().'）' : '').'・'.($p->order->carrier ?? '便の指定なし'),
             $p->shipped_at ? '積み込み済み（'.$p->shipped_at->format('n/j H:i').'）' : ($p->rack ? '棚 '.$p->rack->code.'（'.($p->rack->zone ?? '').'）' : 'まだ棚に入っていません'),
         ];
     }
@@ -107,20 +107,23 @@ class FloorScan extends Page
         switch ($hit['type']) {
             case 'rack':
                 $ps = $hit['rack']->packages()->with('order')->orderBy('label')->get();
-                $this->say('ok', '棚 '.$hit['rack']->code.'（'.($hit['rack']->zone ?? '').'）: '.$ps->count().' 件', $ps->map(fn ($p) => $p->label.'　'.$p->order->item_name.'　出荷 '.($p->order->ship_date?->format('n/j') ?? '—'))->all());
+                $this->say('ok', '棚 '.$hit['rack']->code.'（'.($hit['rack']->zone ?? '').'）: '.$ps->count().' 件', $ps->map(fn ($p) => $p->label.'　'.$p->order->item_name.'　出荷 '.((($p->lot?->ship_date) ?? $p->order->ship_date)?->format('n/j') ?? '—'))->all());
                 break;
             case 'package':
                 $this->say('ok', 'ラベル '.$hit['package']->label, $this->packageLines($hit['package']));
                 break;
             case 'step':
                 $s = $hit['step'];
-                $this->say('ok', '看板 '.$s->order->no.' '.$s->name, [$s->order->item_name.'（'.($s->order->customer?->name ?? '—').'）・'.number_format($s->order->quantity).' '.$s->order->unit,
+                $this->say('ok', '看板 '.$s->order->no.' '.$s->name, [$s->order->item_name.'（'.($s->order->customer?->name ?? '—').'）・'.number_format($s->lot?->quantity ?? $s->order->quantity).' '.$s->order->unit.($s->lot ? '・出荷予定 '.(($s->lot->ship_date ?? $s->lot->due_date)->format('n/j')) : ''),
                     ($s->resource?->name ?? '機械なし').'・'.$s->statusLabel().($s->locked ? '・確定' : ''),
                     '計画 '.($s->plan_start ? $s->plan_start->format('n/j H:i').'〜'.$s->plan_end->format('n/j H:i') : 'まだ無い')]);
                 break;
             case 'order':
                 $o = $hit['order'];
                 $lines = [$o->item_name.'（'.($o->customer?->name ?? '—').'）・'.number_format($o->quantity).' '.$o->unit, '出荷予定 '.($o->ship_date?->format('n/j') ?? '—').'・'.$o->statusLabel()];
+                foreach ($o->lots as $l) {
+                    $lines[] = $l->label().': '.number_format($l->quantity).' '.$o->unit.'・出荷予定 '.(($l->ship_date ?? $l->due_date)->format('n/j')).'・'.(Order::STATUSES[$l->status] ?? $l->status);
+                }
                 foreach ($o->steps as $s) {
                     $lines[] = '工程 '.$s->name.': '.$s->statusLabel().($s->plan_start && $s->status !== 'done' ? '（計画 '.$s->plan_start->format('n/j H:i').'〜）' : '');
                 }

@@ -243,11 +243,12 @@ class PlanBoard extends Page
         $winEnd = $dayList ? end($dayList)->copy()->endOfDay() : now();
 
         $machines = Machine::where('active', true)->orderBy('sort')->orderBy('id')->get();
-        $steps = OrderStep::with(['order.customer', 'order.steps'])->whereNotNull('plan_start')->whereNotNull('resource_id')
+        $steps = OrderStep::with(['order.customer', 'order.steps.lot', 'order.lots', 'order.packages', 'lot'])->whereNotNull('plan_start')->whereNotNull('resource_id')
             ->where('plan_end', '>=', $winStart)->where('plan_start', '<=', $winEnd)
             ->whereHas('order', fn ($q) => $q->where('status', '!=', 'cancelled'))->orderBy('plan_start')->get();
         $changed = $this->run ? \App\Models\PlanChange::where('plan_run_id', $this->run)->pluck('order_step_id')->flip() : collect();
         $rows = [];
+        $lateOf = [];
         foreach ($machines as $m) {
             $bars = [];
             foreach ($steps->where('resource_id', $m->id) as $s) {
@@ -256,7 +257,7 @@ class PlanBoard extends Page
                 if ($r - $l < 0.25) {
                     $r = min(100, $l + 0.25);
                 }
-                $late = $s->order->isLate();
+                $late = $lateOf[$s->order_id.'/'.$s->lot_id] ??= $s->part()->isLate();
                 $bars[] = ['drag' => $s->status === 'todo', 'id' => $s->id, 'left' => round($l, 3), 'width' => round($r - $l, 3), 'no' => $s->order->no, 'name' => $s->name, 'item' => $s->order->item_name,
                     'status' => $s->status, 'locked' => $s->locked, 'late' => $late, 'moved' => $changed->has($s->id), 'hl' => $this->order && $s->order->no === $this->order,
                     'tip' => $s->order->no.' '.$s->order->item_name.'｜'.$s->name.'｜'.$s->plan_start->format('n/j H:i').'〜'.$s->plan_end->format('n/j H:i').'｜'.$s->statusLabel().($s->locked ? '・確定' : '').($late ? '・遅れ' : '')];
@@ -268,15 +269,27 @@ class PlanBoard extends Page
             }
             $rows[] = ['machine' => $m, 'bars' => $bars, 'stops' => $stops];
         }
+        // 人・金型の行（いつ、どの工程が使うか。見るだけ）
+        foreach (\App\Models\SideResource::where('active', true)->orderBy('sort')->orderBy('id')->get() as $t) {
+            $bars = [];
+            foreach ($steps->filter(fn ($s) => in_array($t->id, $s->sideIds(), true)) as $s) {
+                $l = $pos($s->plan_start);
+                $r = max($l + 0.25, $pos($s->plan_end));
+                $bars[] = ['drag' => false, 'id' => $s->id, 'left' => round($l, 3), 'width' => round(min(100, $r) - $l, 3), 'no' => $s->order->no, 'name' => $s->name, 'item' => $s->order->item_name,
+                    'status' => $s->status, 'locked' => $s->locked, 'late' => false, 'moved' => $changed->has($s->id), 'hl' => $this->order && $s->order->no === $this->order,
+                    'tip' => $t->name.'｜'.$s->order->no.' '.$s->name.'｜'.$s->plan_start->format('n/j H:i').'〜'.$s->plan_end->format('n/j H:i')];
+            }
+            $rows[] = ['machine' => (object) ['id' => $t->id, 'name' => $t->name, 'code' => $t->kindLabel().($t->capacity > 1 ? '・同時に '.$t->capacity : ''), 'kind' => 'side'], 'bars' => $bars, 'stops' => []];
+        }
 
         $run = $this->run ? PlanRun::find($this->run) : null;
         $changes = $run ? $run->changes()->with(['step.order', 'step.resource'])->get()->sortBy(fn ($c) => [$c->step?->resource?->sort ?? 0, $c->after_start])->values() : collect();
-        $late = Order::with(['steps', 'customer'])->whereIn('status', ['open', 'making'])->get()->filter(fn (Order $o) => $o->isLate())->values();
+        $late = Order::with(['steps.lot', 'customer', 'lots', 'packages'])->whereIn('status', ['open', 'making'])->get()->flatMap(fn (Order $o) => $o->parts())->filter(fn (Order $o) => $o->isLate())->values();
         $nowPos = now()->between($winStart, $winEnd) ? round($pos(now()), 3) : null;
 
         return ['dayList' => $dayList, 'rows' => $rows, 'planRun' => $run, 'changes' => $changes, 'late' => $late, 'nowPos' => $nowPos,
             'pickedStep' => $this->picked ? OrderStep::with(['order.customer', 'resource'])->find($this->picked) : null,
-            'engine' => app(Planner::class)->engineName(), 'canPlan' => (bool) auth()->user()?->canPlan(), 'machineNames' => Machine::pluck('name', 'id'),
+            'engine' => app(Planner::class)->engineName(), 'canPlan' => (bool) auth()->user()?->canPlan(), 'machineNames' => Machine::pluck('name', 'id'), 'sideNames' => \App\Models\SideResource::pluck('name', 'id'),
             'moveMachines' => $this->picked && ($ps = OrderStep::find($this->picked)) ? Machine::whereIn('id', $ps->candidates())->orderBy('sort')->pluck('name', 'id') : collect(),
             'hours' => sprintf('%s〜%s', config('kfactorydesk.work_start'), config('kfactorydesk.work_end'))];
     }

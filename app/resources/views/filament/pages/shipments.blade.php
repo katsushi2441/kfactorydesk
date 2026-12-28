@@ -34,7 +34,7 @@
                     $racks .= '<div style="font-size:12px;color:#b45309">'.($r['boxes'] - $r['in_rack'] - $r['shipped']).' 箱が棚に入っていない</div>';
                 }
                 $ship = $r['shipped'] >= $r['boxes'] && $r['boxes'] > 0 && $o->status === 'shipped' ? '<b style="color:#0f766e">済み</b>' : $r['shipped'].' / '.$r['boxes'].' 箱';
-                $h .= '<tr><td style="'.$td.';font-weight:700;white-space:nowrap"><a href="'.e(url('/admin/orders/'.$o->id.'/edit')).'" style="text-decoration:underline">'.e($o->no).'</a></td>'
+                $h .= '<tr><td style="'.$td.';font-weight:700;white-space:nowrap"><a href="'.e(url('/admin/orders/'.$o->id.'/edit')).'" style="text-decoration:underline">'.e($o->no).'</a>'.($r['lot'] ? '<div style="font-size:12px;font-weight:600;color:#0f766e">'.e($r['lot']).'（分納）</div>' : '').'</td>'
                     .'<td style="'.$td.'">'.e($o->customer?->name ?? '—').'<div>'.e($o->item_name).'</div></td>'
                     .'<td style="'.$td.';text-align:right;white-space:nowrap">'.number_format($o->quantity).' '.e($o->unit).'</td>'
                     .'<td style="'.$td.';white-space:nowrap">'.e($o->carrier ?? '—').'</td>'

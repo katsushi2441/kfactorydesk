@@ -30,7 +30,7 @@ class Replan extends Command
             $rows = [];
             foreach (Order::with(['steps.resource'])->whereIn('status', ['open', 'making'])->orderBy('no')->get() as $o) {
                 foreach ($o->steps as $s) {
-                    $rows[] = [$s->resource?->code, $o->no, $s->name, $s->statusLabel().($s->locked ? '・確定' : ''), $s->plan_start?->format('m/d H:i'), $s->plan_end?->format('m/d H:i'), $o->deadline()->format('m/d H:i'), $o->isLate() ? '遅れ' : ''];
+                    $rows[] = [$s->resource?->code, $o->no, $s->name, $s->statusLabel().($s->locked ? '・確定' : ''), $s->plan_start?->format('m/d H:i'), $s->plan_end?->format('m/d H:i'), $s->part()->deadline()->format('m/d H:i'), $o->isLate() ? '遅れ' : ''];
                 }
             }
             usort($rows, fn ($a, $b) => [$a[0], $a[4]] <=> [$b[0], $b[4]]);

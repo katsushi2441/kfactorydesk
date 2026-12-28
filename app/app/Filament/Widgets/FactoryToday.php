@@ -21,13 +21,16 @@ class FactoryToday extends Widget
     {
         $with = ['customer', 'steps.resource', 'packages.rack'];
         $today = now()->toDateString();
-        $ship = Order::with($with)->where('status', '!=', 'cancelled')->whereDate('ship_date', $today)->orderBy('no')->get()->map(fn (Order $o) => Shipments::row($o));
-        $nextDay = Order::where('status', '!=', 'cancelled')->where('ship_date', '>', $today)->min('ship_date');
-        $next = $nextDay ? Order::with($with)->where('status', '!=', 'cancelled')->whereDate('ship_date', $nextDay)->orderBy('no')->get()->map(fn (Order $o) => Shipments::row($o)) : collect();
+        $ship = Shipments::between($today, $today);
+        // 次の出荷の日（ロットに分けた受注は、ロットの出荷予定日）
+        $nextDay = collect([Order::where('status', '!=', 'cancelled')->whereDoesntHave('lots')->where('ship_date', '>', $today)->min('ship_date'),
+            \App\Models\OrderLot::whereHas('order', fn ($q) => $q->where('status', '!=', 'cancelled'))->where('ship_date', '>', $today)->min('ship_date')])
+            ->filter()->map(fn ($d) => \Illuminate\Support\Carbon::parse($d)->toDateString())->min();
+        $next = $nextDay ? Shipments::between($nextDay, $nextDay) : collect();
         return [
             'ship' => $ship, 'next' => $next, 'nextDay' => $nextDay ? \Illuminate\Support\Carbon::parse($nextDay) : null,
-            'overdue' => Order::whereIn('status', ['open', 'making', 'made'])->whereNotNull('ship_date')->where('ship_date', '<', $today)->count(),
-            'late' => Order::with(['steps', 'customer'])->whereIn('status', ['open', 'making'])->get()->filter(fn (Order $o) => $o->isLate())->values(),
+            'overdue' => Shipments::overdue($today)->count(),
+            'late' => Order::with(['steps.lot', 'customer', 'lots', 'packages'])->whereIn('status', ['open', 'making'])->get()->filter(fn (Order $o) => $o->isLate())->values(),
             'started' => OrderStep::with(['order', 'resource'])->where('status', 'started')->orderBy('actual_start')->get(),
             'run' => PlanRun::orderByDesc('id')->first(),
         ];

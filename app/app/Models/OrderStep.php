@@ -20,17 +20,28 @@ class OrderStep extends Model
     protected function casts(): array
     {
         return ['plan_start' => 'datetime', 'plan_end' => 'datetime', 'actual_start' => 'datetime', 'actual_end' => 'datetime',
-            'pickup_date' => 'date', 'locked' => 'boolean', 'seconds_per_unit' => 'float', 'resource_options' => 'array'];
+            'pickup_date' => 'date', 'locked' => 'boolean', 'seconds_per_unit' => 'float', 'resource_options' => 'array', 'side_resource_ids' => 'array'];
     }
 
     public function order(): BelongsTo { return $this->belongsTo(Order::class); }
+
+    public function lot(): BelongsTo { return $this->belongsTo(OrderLot::class, 'lot_id'); }
+
+    /** この工程が、はじめから終わりまで使う人・金型（id） @return int[] */
+    public function sideIds(): array { return array_values(array_unique(array_filter(array_map('intval', (array) $this->side_resource_ids)))); }
+
+    /** この工程の受注（ロットに分けた受注は、その工程のロットとして見た受注。期限・遅れは、これで見る） */
+    public function part(): Order
+    {
+        return $this->lot_id ? ($this->order->parts()->first(fn (Order $p) => $p->lotPart()?->id === $this->lot_id) ?? $this->order) : $this->order;
+    }
 
     public function resource(): BelongsTo { return $this->belongsTo(Machine::class, 'resource_id'); }
 
     /** かかる時間（分）: 段取り＋数量×1個あたり。1分に満たなくても1分 */
     public function minutes(): int
     {
-        $q = (int) ($this->order?->quantity ?? 0);
+        $q = (int) (($this->lot_id ? $this->lot?->quantity : null) ?? $this->order?->quantity ?? 0);   // ロットの工程は、ロットの数量
         return max(1, (int) ceil($this->setup_minutes + $q * $this->seconds_per_unit / 60));
     }
 
@@ -72,9 +83,7 @@ class OrderStep extends Model
         $this->update(['status' => 'done', 'actual_start' => $this->actual_start ?? now(), 'actual_end' => now(), 'done_by' => $by?->id]);
         $this->order->issueMaterials($by);
         $this->order->refreshStatus();
-        if ($this->order->fresh()->status === 'made') {
-            $this->order->ensurePackages();
-        }
+        $this->order->fresh()->ensurePackages();   // できあがった受注（ロットに分けた受注は、できあがったロット）の箱を作る
         AuditLog::note('step', '完了: '.$this->order->no.' '.$this->name, $by, 'step:'.$this->id);
     }
 }

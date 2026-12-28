@@ -34,10 +34,10 @@
         <div class="big">{{ $s->name }}　<span style="font-size:13px;font-weight:600">{{ $s->resource?->name }}</span></div>
         <div class="row"><b>品名</b><span>{{ $o->item_name }}</span></div>
         <div class="row"><b>得意先</b><span>{{ $o->customer?->name ?? '—' }}</span></div>
-        <div class="row"><b>数量</b><span>{{ number_format($o->quantity) }} {{ $o->unit }}</span></div>
+        <div class="row"><b>数量</b><span>{{ number_format($s->lot?->quantity ?? $o->quantity) }} {{ $o->unit }}</span></div>
         <div class="row"><b>計画</b><span>{{ $s->plan_start ? $s->plan_start->format('n/j H:i').'〜'.$s->plan_end->format('n/j H:i') : '—' }}</span></div>
         @if ($s->pickup_date)<div class="row"><b>外注の引取</b><span>{{ $s->pickup_date->format('n/j') }}</span></div>@endif
-        <div class="row"><b>出荷予定</b><span>{{ $o->ship_date?->format('n/j') ?? '—' }}　{{ $o->carrier }}</span></div>
+        <div class="row"><b>出荷予定</b><span>{{ ($s->lot?->ship_date ?? $o->ship_date)?->format('n/j') ?? '—' }}　{{ $o->carrier }}</span></div>
         <div class="bc">{!! \App\Support\Code39::svg($s->kanbanCode()) !!}<div>{{ $s->kanbanCode() }}</div></div>
     </div>
 @endforeach
@@ -52,8 +52,8 @@
         <div class="big">{{ $o->item_name }}</div>
         <div class="row"><b>得意先</b><span>{{ $o->customer?->name ?? '—' }}</span></div>
         <div class="row"><b>納品先</b><span>{{ $o->customer?->ship_to ?? '—' }}</span></div>
-        <div class="row"><b>入数</b><span>{{ number_format($b['qty']) }} {{ $o->unit }}</span></div>
-        <div class="row"><b>出荷予定</b><span>{{ $o->ship_date?->format('n/j') ?? '—' }}　{{ $o->carrier }}</span></div>
+        <div class="row"><b>入数</b><span>{{ number_format($b['qty']) }} {{ $o->unit }}@if ($b['lot'])　{{ $b['lot'] }}@endif</span></div>
+        <div class="row"><b>出荷予定</b><span>{{ $b['ship']?->format('n/j') ?? '—' }}　{{ $o->carrier }}</span></div>
         <div class="bc">{!! \App\Support\Code39::svg($b['label']) !!}<div>{{ $b['label'] }}</div></div>
     </div>
 @endforeach

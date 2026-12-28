@@ -37,7 +37,7 @@ class DemoSeed extends Command
 
     protected $description = '架空の工場「くらげ紙器」の見本を入れる';
 
-    private const TABLES = ['holidays', 'material_plans', 'material_arrivals', 'order_materials', 'routing_materials', 'materials', 'plan_changes', 'plan_runs', 'package_moves', 'packages', 'racks', 'order_steps', 'orders', 'routing_steps', 'routings',
+    private const TABLES = ['order_lots', 'side_resources', 'holidays', 'material_plans', 'material_arrivals', 'order_materials', 'routing_materials', 'materials', 'plan_changes', 'plan_runs', 'package_moves', 'packages', 'racks', 'order_steps', 'orders', 'routing_steps', 'routings',
         'resource_stops', 'resources', 'customers', 'audit_logs', 'mcp_logs', 'users', 'employees', 'departments', 'sessions'];
 
     public function handle(Planner $planner): int
@@ -102,6 +102,17 @@ class DemoSeed extends Command
         foreach ([['P1', '印刷機 1号', 'machine'], ['P2', '印刷機 2号', 'machine'], ['D1', '打抜機', 'machine'], ['G1', '貼り機', 'machine'], ['K1', '検品・梱包', 'machine'], ['X1', '箔押し（外注）', 'outside']] as $i => [$c, $n, $k]) {
             $res[$c] = Machine::create(['code' => $c, 'name' => $n, 'kind' => $k, 'sort' => $i + 1]);
         }
+        // 人・金型: 打抜機と貼り機は同じ1人が見る（2台を同時には動かせない）。検品は2人の班。特色のローラーは1組だけ（印刷機 1号・2号で同時に特色は刷れない）
+        $side = [];
+        foreach ([['H1', '打抜・貼りの担当', 'person', 1], ['H2', '検品の班', 'person', 2], ['T1', '特色のローラー', 'die', 1]] as $i => [$c, $n, $k, $capa]) {
+            $side[$c] = \App\Models\SideResource::create(['code' => $c, 'name' => $n, 'kind' => $k, 'capacity' => $capa, 'sort' => $i + 1]);
+        }
+        $sideOf = fn (string $step, ?string $key = null) => match (true) {
+            in_array($step, ['打抜', '貼り'], true) => [$side['H1']->id],
+            $step === '検品・梱包' => [$side['H2']->id],
+            $step === '印刷' && $key === '4色＋特色' => [$side['T1']->id],
+            default => null,
+        };
         // 工程の型: [名前, 機械, 段取り（分）, 1個あたりの秒]。外注は、段取りの欄に「出してから戻るまでの稼働の時間（分）」を入れる（1080分＝稼働日で2日）
         $types = [
             '化粧箱' => [['印刷', 'P1', 60, 0.6], ['打抜', 'D1', 40, 0.4], ['貼り', 'G1', 30, 0.5], ['検品・梱包', 'K1', 10, 0.3]],
@@ -124,6 +135,7 @@ class DemoSeed extends Command
             }
             foreach ($steps as $i => [$sn, $rc, $setup, $per]) {
                 RoutingStep::create(['routing_id' => $r->id, 'seq' => ($i + 1) * 10, 'name' => $sn, 'resource_id' => $res[$rc]->id, 'setup_minutes' => $setup, 'seconds_per_unit' => $per,
+                    'side_resource_ids' => $sideOf($sn),
                     'resource_options' => in_array($rc, ['P1', 'P2'], true) ? [$res['P1']->id, $res['P2']->id] : null]);   // 印刷は、1号と2号のどちらでも刷れる
             }
         }
@@ -174,6 +186,7 @@ class DemoSeed extends Command
             foreach ($types[$type] as $k => [$sn, $rc, $setup, $per]) {
                 OrderStep::create(['order_id' => $o->id, 'seq' => ($k + 1) * 10, 'name' => $sn, 'resource_id' => $res[$rc]->id, 'setup_minutes' => $setup, 'seconds_per_unit' => $per,
                     'resource_options' => in_array($rc, ['P1', 'P2'], true) ? [$res['P1']->id, $res['P2']->id] : null,
+                    'side_resource_ids' => $sideOf($sn, $group($sn, $i)['setup_key'] ?? null),
                     'pickup_date' => $rc === 'X1' ? $wd(max(1, $ship - 2)) : null] + $group($sn, $i));
             }
             // 材料: まだ手を付けていない受注は、これから使う。進んでいる受注は、もう在庫から引いてある
@@ -185,6 +198,7 @@ class DemoSeed extends Command
 
         // 終わった工程・着手した工程の実績（きのうまでに終わった形にする）
         $past = $cal->add($wd(-8), 0);
+        $inUse = [];   // 着手した工程が使っている人・金型（同時に使える数を超える着手は作らない）
         foreach ($orders as [$o, $prog]) {
             $steps = $o->steps()->get();
             $n = in_array($prog, ['done', 'shipped'], true) ? $steps->count() : (int) $prog;
@@ -194,7 +208,11 @@ class DemoSeed extends Command
                     $en = $cal->add($st, min(90, $s->minutes()));
                     $s->update(['status' => 'done', 'plan_start' => $st, 'plan_end' => $en, 'actual_start' => $st, 'actual_end' => $en, 'started_by' => $users['F1004']->id, 'done_by' => $users['F1004']->id]);
                     $past = $cal->add($en, 10);
-                } elseif ($k === $n && $n > 0 && ! in_array($prog, ['done', 'shipped'], true) && $s->resource?->kind !== 'outside') {
+                } elseif ($k === $n && $n > 0 && ! in_array($prog, ['done', 'shipped'], true) && $s->resource?->kind !== 'outside'
+                    && ! collect($s->sideIds())->contains(fn ($id) => ($inUse[$id] ?? 0) >= (\App\Models\SideResource::find($id)?->capacity ?? 1))) {
+                    foreach ($s->sideIds() as $id) {
+                        $inUse[$id] = ($inUse[$id] ?? 0) + 1;
+                    }
                     // 着手した工程: 直近の稼働日の朝に始めた形にする
                     $st = $cal->align(($cal->isWorkday($today) && $now->gt($cal->align($today->copy())->addHour()) ? $today : $wd(-1))->copy())->addMinutes(20 + $k * 5);
                     $s->update(['status' => 'started', 'actual_start' => $st, 'plan_start' => $st, 'plan_end' => $cal->add($st, $s->minutes()), 'started_by' => $users['F1004']->id]);
@@ -221,6 +239,11 @@ class DemoSeed extends Command
         // 中間品の現物（打抜まで終わって貼りを待っている受注の、仕掛かりのパレット）
         $wip = $orders[4][0];
         Package::create(['label' => $wip->no.'W1', 'order_id' => $wip->id, 'kind' => 'wip', 'box_no' => 1, 'quantity' => $wip->quantity])->moveTo($racks['02001'], $users['F1004']);
+
+        // 分納: 最後の受注（9,000枚）を、先に 4,000枚・あとから 5,000枚 の2ロットに分ける
+        [$lo] = end($orders);
+        $lo = $lo->fresh();
+        $lo->split([['quantity' => 4000, 'boxes' => 1, 'due_date' => $wd(6), 'ship_date' => $wd(5)], ['quantity' => $lo->quantity - 4000, 'boxes' => max(1, $lo->boxes - 1), 'due_date' => $lo->due_date, 'ship_date' => $lo->ship_date]], $users['F1001']);
 
         $run = $planner->replan('見本のデータを入れた', $users['F1001'], $now);
         $this->info('見本を入れました: 受注 '.Order::count().' 件・工程 '.OrderStep::count().' 件・棚 '.Rack::count().'・現物 '.Package::count().' 件。計画（'.$run->engineLabel().'）: '.$run->status.' '.$run->message);

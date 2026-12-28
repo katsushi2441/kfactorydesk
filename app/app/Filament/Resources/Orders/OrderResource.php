@@ -69,9 +69,10 @@ class OrderResource extends Resource
                 Select::make('customer_id')->label('得意先')->relationship('customer', 'name')->searchable()->preload(),
                 TextInput::make('item_code')->label('品番')->maxLength(20)->helperText('規格品のとき。別注は空のまま'),
                 TextInput::make('item_name')->label('品名')->required()->maxLength(100),
-                TextInput::make('quantity')->label('数量')->numeric()->required()->minValue(1),
+                TextInput::make('quantity')->label('数量')->numeric()->required()->minValue(1)
+                    ->disabled(fn (?Order $record) => (bool) $record?->lots()->exists())->helperText(fn (?Order $record) => $record?->lots()->exists() ? 'ロットに分けてあります。数量を変えるときは、ロットを分け直してください' : null),
                 TextInput::make('unit')->label('単位')->default('枚')->maxLength(10),
-                TextInput::make('boxes')->label('箱数')->numeric()->required()->default(1)->minValue(1)->maxValue(99)->helperText('完成したら、この数だけラベルの現物ができます'),
+                TextInput::make('boxes')->label('箱数')->numeric()->required()->default(1)->minValue(1)->maxValue(99)->disabled(fn (?Order $record) => (bool) $record?->lots()->exists())->helperText('完成したら、この数だけラベルの現物ができます'),
                 Select::make('priority')->label('優先度')->options([1 => '急ぎ', 5 => '通常', 9 => '急がない'])->default(5)->required(),
                 DatePicker::make('due_date')->label('納期')->required(),
                 DatePicker::make('ship_date')->label('出荷予定日')->beforeOrEqual('due_date')->helperText('計画はこの日の終業に間に合わせます（空なら納期）'),
@@ -79,6 +80,17 @@ class OrderResource extends Resource
                 Select::make('status')->label('状態')->options(Order::STATUSES)->disabled()->dehydrated(false)->visibleOn('edit'),
                 Textarea::make('note')->label('備考')->rows(2)->columnSpanFull(),
             ]),
+            Section::make('ロット（分納）')->visible(fn (?Order $record) => (bool) $record?->lots()->exists())
+                ->description('ロットごとに工程が流れ、できあがったロットから箱ができて出荷できます。計画は、ロットごとの出荷予定日（空なら納期）に間に合わせます。分け直すときは、上の「ロットに分ける（分納）」から。')->schema([
+                    Repeater::make('lots')->label('')->relationship()->orderColumn(false)->addable(false)->deletable(false)->columns(10)->schema([
+                        TextInput::make('lot_no')->label('ロット')->disabled()->dehydrated(false)->columnSpan(1),
+                        TextInput::make('quantity')->label('数量')->disabled()->dehydrated(false)->columnSpan(2),
+                        TextInput::make('boxes')->label('箱数')->disabled()->dehydrated(false)->columnSpan(1),
+                        DatePicker::make('due_date')->label('納期')->required()->columnSpan(2),
+                        DatePicker::make('ship_date')->label('出荷予定日')->columnSpan(2),
+                        Select::make('status')->label('状態')->options(Order::STATUSES)->disabled()->dehydrated(false)->columnSpan(2),
+                    ]),
+                ]),
             Section::make('工程')->schema([
                 Select::make('routing_id')->label('工程の型から写す')->options(fn () => Routing::orderBy('name')->pluck('name', 'id'))->dehydrated(false)->visibleOn('create')
                     ->helperText('選ぶと、その型の工程が入ります（保存のあと、この受注だけ直せます）。選ばないときは、下に工程を入れてください。'),
@@ -89,6 +101,7 @@ class OrderResource extends Resource
                     TextInput::make('setup_minutes')->label('段取り（分）')->numeric()->default(0)->minValue(0)->columnSpan(2),
                     TextInput::make('seconds_per_unit')->label('1個あたり（秒）')->numeric()->default(0)->minValue(0)->columnSpan(2),
                     Select::make('resource_options')->label('代わりに使える機械')->multiple()->options(fn () => Machine::where('active', true)->where('kind', 'machine')->orderBy('sort')->get()->mapWithKeys(fn ($r) => [$r->id => $r->code.' '.$r->name]))->columnSpan(6),
+                    Select::make('side_resource_ids')->label('使う人・金型')->multiple()->options(fn () => \App\Models\SideResource::options())->columnSpan(6),
                     TextInput::make('setup_key')->label('段取りの組')->maxLength(40)->placeholder('用紙・色・抜型など')->columnSpan(3),
                     TextInput::make('setup_minutes_same')->label('同じ組が続くときの段取り（分）')->numeric()->minValue(0)->columnSpan(3),
                     DatePicker::make('pickup_date')->label('外注の引取日')->columnSpan(2),
@@ -107,12 +120,12 @@ class OrderResource extends Resource
     public static function table(Table $table): Table
     {
         return $table
-            ->modifyQueryUsing(fn ($query) => $query->with(['customer', 'steps']))
+            ->modifyQueryUsing(fn ($query) => $query->with(['customer', 'steps.lot', 'lots', 'packages']))
             ->columns([
                 TextColumn::make('no')->label('受注番号')->weight('bold')->searchable()->sortable(),
                 TextColumn::make('customer.name')->label('得意先')->placeholder('—')->searchable(),
                 TextColumn::make('item_name')->label('品名')->searchable()->wrap(),
-                TextColumn::make('quantity')->label('数量')->numeric()->alignEnd()->suffix(fn (Order $o) => ' '.$o->unit),
+                TextColumn::make('quantity')->label('数量')->numeric()->alignEnd()->suffix(fn (Order $o) => ' '.$o->unit)->description(fn (Order $o) => $o->lots->isNotEmpty() ? $o->lots->count().' ロットに分納' : null),
                 TextColumn::make('ship_date')->label('出荷予定')->date('n/j（D）')->sortable(),
                 TextColumn::make('status')->label('状態')->badge()->formatStateUsing(fn ($state) => Order::STATUSES[$state] ?? $state)
                     ->color(fn ($state) => ['open' => 'gray', 'making' => 'info', 'made' => 'success', 'shipped' => 'gray', 'cancelled' => 'danger'][$state] ?? 'gray'),

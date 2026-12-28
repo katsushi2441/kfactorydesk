@@ -6,7 +6,7 @@
             $state = $o->status === 'shipped' ? '<span style="color:#64748b">出荷済み</span>'
                 : ($o->status === 'made' ? ($r['racks']->isEmpty() ? '<span style="color:#b45309">完成・棚に入っていない</span>' : '<b style="color:#0f766e">棚 '.e($r['racks']->keys()->implode('・')).'</b>')
                 : '<span style="color:'.($r['late'] ? '#b91c1c;font-weight:700' : '#475569').'">'.e($o->statusLabel()).($r['next'] ? '（次: '.e($r['next']->name).'）' : '').($r['late'] ? '・遅れ' : '').'</span>');
-            return '<div style="display:flex;gap:8px;padding:5px 0;border-top:1px solid #f1f5f9;font-size:13.5px"><a href="'.e(url('/admin/orders/'.$o->id.'/edit')).'" style="font-weight:700;text-decoration:underline;white-space:nowrap">'.e($o->no).'</a>'
+            return '<div style="display:flex;gap:8px;padding:5px 0;border-top:1px solid #f1f5f9;font-size:13.5px"><a href="'.e(url('/admin/orders/'.$o->id.'/edit')).'" style="font-weight:700;text-decoration:underline;white-space:nowrap">'.e($o->partLabel()).'</a>'
                 .'<span style="flex:1">'.e($o->item_name).' <span style="color:#94a3b8">'.e($o->customer?->name ?? '').'</span></span><span style="white-space:nowrap">'.$state.'</span></div>';
         };
     @endphp

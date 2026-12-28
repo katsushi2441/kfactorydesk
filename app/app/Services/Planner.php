@@ -80,7 +80,7 @@ class Planner
     {
         $now = ($now ?? now())->copy()->second(0);
         $engine = in_array($engine, array_keys(PlanRun::ENGINES), true) ? $engine : $this->engineName();
-        $orders = Order::with(['steps.resource', 'steps.order', 'materials'])->whereIn('status', ['open', 'making'])->get();
+        $orders = Order::with(['steps.resource', 'steps.order', 'steps.lot', 'materials', 'lots', 'packages'])->whereIn('status', ['open', 'making'])->get();
         $before = [];
         foreach ($orders as $o) {
             foreach ($o->steps as $s) {
@@ -168,13 +168,24 @@ class Planner
             throw new \DomainException('いまより前には動かせません。');
         }
         foreach ($s->order->steps as $p) {
-            if ($p->seq < $s->seq && $p->locked && $p->plan_end && $p->plan_end->gt($start)) {
+            if ($p->lot_id === $s->lot_id && $p->seq < $s->seq && $p->locked && $p->plan_end && $p->plan_end->gt($start)) {
                 throw new \DomainException('前の工程（'.$p->name.'）が '.$p->plan_end->format('n/j H:i').' まで確定になっています。それより後へ動かしてください。');
             }
         }
         $old = $s->only(['plan_start', 'plan_end', 'resource_id', 'locked']);
         $end = $cal->add($start, max(1, $cal->between($s->plan_start, $s->plan_end)));
         $names = Machine::whereIn('id', [$s->resource_id, $machineId])->pluck('name', 'id');
+        // 動かせないもの（機械を止める時間・確定や着手の工程）に重なる位置は、組み直す前に断る
+        if (Machine::where('id', $machineId)->value('kind') !== 'outside') {
+            if ($st = \App\Models\ResourceStop::where('resource_id', $machineId)->where('from_at', '<', $end)->where('to_at', '>', $start)->first()) {
+                throw new \DomainException('その時間は、'.($names[$machineId] ?? '機械').'を止める時間（'.$st->from_at->format('n/j H:i').'〜'.$st->to_at->format('n/j H:i').'）に当たります。');
+            }
+            $hit = OrderStep::with('order')->where('resource_id', $machineId)->where('id', '!=', $s->id)->where('status', '!=', 'done')
+                ->where(fn ($q) => $q->where('locked', true)->orWhere('status', 'started'))->where('plan_start', '<', $end)->where('plan_end', '>', $start)->first();
+            if ($hit) {
+                throw new \DomainException('その時間は、'.($names[$machineId] ?? '機械').'に動かせない工程（'.$hit->order->no.' '.$hit->name.'・'.$hit->plan_start->format('n/j H:i').'〜'.$hit->plan_end->format('n/j H:i').'）があります。');
+            }
+        }
         $s->update(['plan_start' => $start, 'plan_end' => $end, 'resource_id' => $machineId, 'locked' => true]);
         $what = $s->order->no.' '.$s->name.' を '.($machineId !== $old['resource_id'] ? ($names[$old['resource_id']] ?? '').' → '.($names[$machineId] ?? '').' ' : '').$start->format('n/j H:i').' へ';
         $run = $this->replan('手で動かした: '.$what, $by, null, 'keep');
