@@ -88,9 +88,11 @@ class OrderResource extends Resource
                     Select::make('resource_id')->label('機械・外注先')->options(fn () => Machine::where('active', true)->orderBy('sort')->get()->mapWithKeys(fn ($r) => [$r->id => $r->code.' '.$r->name]))->columnSpan(3),
                     TextInput::make('setup_minutes')->label('段取り（分）')->numeric()->default(0)->minValue(0)->columnSpan(2),
                     TextInput::make('seconds_per_unit')->label('1個あたり（秒）')->numeric()->default(0)->minValue(0)->columnSpan(2),
+                    TextInput::make('setup_key')->label('段取りの組')->maxLength(40)->placeholder('用紙・色・抜型など')->columnSpan(3),
+                    TextInput::make('setup_minutes_same')->label('同じ組が続くときの段取り（分）')->numeric()->minValue(0)->columnSpan(3),
                     DatePicker::make('pickup_date')->label('外注の引取日')->columnSpan(2),
                 ])->deletable(fn () => true)
-                    ->helperText('かかる時間は「段取り＋数量×1個あたり」。工程を直したら、計画ボードで「組み直す」を押してください。'),
+                    ->helperText('かかる時間は「段取り＋数量×1個あたり」。工程を直したら、計画ボードで「組み直す」を押してください。段取りの組は、計画のエンジンが OR-Tools のときに使います（同じ機械で同じ組が続くと、段取りが短くなる）。'),
             ]),
             Section::make('材料')->schema([
                 Repeater::make('materials')->label('')->relationship()->columns(6)->defaultItems(0)->addActionLabel('材料を足す')->schema([

@@ -1,0 +1,114 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\Machine;
+use App\Models\ResourceStop;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Http;
+use RuntimeException;
+
+/**
+ * OR-Tools（Google・Apache 2.0）の計画ソルバー（solver/ の小さなサービス）に、組み直しを解かせる。
+ *  - keep: 前の計画からなるべく動かさない（機械が止まった・受注が増えた、のときに、当たる所だけを動かす）
+ *  - pack: 段取りを減らすように並べ直す（同じ「段取りの組」を同じ機械で続ける）
+ * どちらも、期限に遅れないことをいちばん重く見る。着手・完了・確定の工程は動かさない（内蔵のエンジンと同じ決まり）。
+ * 時間は「稼働の分」（いまから、稼働している時間だけを数えた分）に直して渡し、返ってきた分を時刻に戻す。材料は見ない。
+ */
+class OrtoolsEngine
+{
+    public string $mode = 'keep';
+
+    /** 解いたあとの数（段取りの合計など） */
+    public array $stats = [];
+
+    /** @return array<int, array{0: Carbon, 1: Carbon}> */
+    public function plan(Collection $orders, Carbon $now): array
+    {
+        $url = (string) config('kfactorydesk.ortools.url');
+        if ($url === '') {
+            throw new RuntimeException('OR-Tools のソルバーの場所（KFACTORYDESK_ORTOOLS_URL）が決まっていません。');
+        }
+        $cal = new WorkCalendar();
+        $base = $cal->align($now);
+        $at = fn (?Carbon $t) => $t && $t->gt($base) ? $cal->between($base, $t) : 0;
+
+        $blocks = [];
+        foreach (ResourceStop::where('to_at', '>', $now)->get() as $st) {
+            $blocks[$st->resource_id][] = [$at($st->from_at), $at($st->to_at)];
+        }
+        $machines = Machine::where('active', true)->get()->keyBy('id');
+        $payload = [];
+        foreach ($orders as $o) {
+            $ready = $now->copy();
+            $pick = null;
+            $steps = [];
+            foreach ($o->steps as $s) {
+                $isOut = $s->resource_id && ($machines[$s->resource_id]->kind ?? '') === 'outside';
+                if ($s->status === 'done') {
+                    $ready = $this->later($ready, $s->actual_end ?? $s->plan_end);
+                } elseif ($s->isFixed()) {
+                    $from = $s->actual_start ?? $s->plan_start ?? $now;
+                    $to = $s->status === 'started' ? $this->later($now, $s->plan_end ?? $cal->add($from, $s->minutes())) : ($s->plan_end ?? $from);
+                    if ($s->resource_id && ! $isOut && $to->gt($from)) {
+                        $blocks[$s->resource_id][] = [$at($from), $at($to)];
+                    }
+                    if ($steps) {
+                        // 動かさない工程より前の工程は、その工程が始まるまでに終わらせる（別のまとまりとして渡す）
+                        $payload[] = ['id' => $o->id.'-'.$s->seq, 'deadline' => $at($from), 'priority' => (int) $o->priority, 'ready' => $at($ready), 'steps' => $steps];
+                        $steps = [];
+                    }
+                    $ready = $this->later($ready, $to);
+                } else {
+                    $setup = (int) $s->setup_minutes;
+                    $run = max(1, $s->minutes() - $setup);
+                    $steps[] = ['id' => $s->id, 'machine' => $s->resource_id && isset($machines[$s->resource_id]) ? $s->resource_id : null,
+                        'run' => $run, 'setup' => $setup,
+                        'setup_same' => $s->setup_key !== null && $s->setup_key !== '' && $s->setup_minutes_same !== null ? min($setup, (int) $s->setup_minutes_same) : null,
+                        'key' => $s->setup_key ?: null, 'not_before' => $pick ? $at($pick) : 0,
+                        'prev' => $s->plan_start ? $at($s->plan_start) : null];
+                }
+                // 外注は、引取日の始業までは戻ってこない（次の工程はそれより前に置かない）
+                $pick = $s->status !== 'done' && $isOut && $s->pickup_date ? $cal->align(Carbon::parse($s->pickup_date->toDateString().' 00:00')) : null;
+            }
+            if ($steps) {
+                $payload[] = ['id' => $o->id, 'deadline' => $at($o->deadline()), 'priority' => (int) $o->priority, 'ready' => $at($ready), 'steps' => $steps];
+            }
+        }
+        if (! $payload) {
+            return [];
+        }
+        $ms = [];
+        foreach ($machines as $m) {
+            $ms[] = ['id' => $m->id, 'finite' => $m->kind !== 'outside', 'blocks' => array_values(array_filter($blocks[$m->id] ?? [], fn ($b) => $b[1] > $b[0]))];
+        }
+        $limit = max(2, min(60, (int) config('kfactorydesk.ortools.seconds', 15)));
+        $req = Http::acceptJson()->asJson()->timeout($limit + 30);
+        if (($tk = (string) config('kfactorydesk.ortools.token')) !== '') {
+            $req = $req->withToken($tk);
+        }
+        $r = $req->post($url.'/solve', ['mode' => $this->mode, 'time_limit' => $limit, 'machines' => $ms, 'orders' => $payload]);
+        if (! $r->successful()) {
+            throw new RuntimeException('OR-Tools のソルバーが計画を返しませんでした（HTTP '.$r->status().'）: '.mb_substr((string) ($r->json('error') ?? $r->body()), 0, 300));
+        }
+        $this->stats = (array) $r->json('stats') + ['status' => $r->json('status')];
+        $out = [];
+        foreach ((array) $r->json('steps') as $id => [$a, $b]) {
+            $st = $cal->align($cal->add($base, (int) $a));
+            $out[(int) $id] = [$st, $this->later($st, $cal->add($base, (int) $b))];
+        }
+        return $out;
+    }
+
+    public function ping(): string
+    {
+        $r = Http::timeout(10)->get(config('kfactorydesk.ortools.url').'/health');
+        if (! $r->successful()) {
+            throw new RuntimeException('OR-Tools のソルバーにつながりません（HTTP '.$r->status().'）。');
+        }
+        return 'OR-Tools のソルバーにつながりました。';
+    }
+
+    private function later(Carbon $a, ?Carbon $b): Carbon { return $b && $b->gt($a) ? $b->copy() : $a->copy(); }
+}

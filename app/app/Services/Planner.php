@@ -23,10 +23,11 @@ class Planner
 {
     public function engineName(): string
     {
-        return config('kfactorydesk.engine') === 'frepple' ? 'frepple' : 'builtin';
+        $e = (string) config('kfactorydesk.engine');
+        return in_array($e, ['frepple', 'ortools'], true) ? $e : 'builtin';
     }
 
-    public function replan(?string $reason = null, ?User $by = null, ?Carbon $now = null): PlanRun
+    public function replan(?string $reason = null, ?User $by = null, ?Carbon $now = null, ?string $mode = null): PlanRun
     {
         $now = ($now ?? now())->copy()->second(0);
         $engine = $this->engineName();
@@ -37,17 +38,36 @@ class Planner
                 $before[$s->id] = [$s->plan_start?->copy(), $s->plan_end?->copy()];
             }
         }
+        $mode = $engine === 'ortools' ? ($mode === 'pack' ? 'pack' : 'keep') : null;
+        $note = null;
         try {
-            $eng = $engine === 'frepple' ? app(FreppleEngine::class) : app(BuiltinEngine::class);
-            $plan = $eng->plan($orders, $now);
+            $eng = match ($engine) { 'frepple' => app(FreppleEngine::class), 'ortools' => app(OrtoolsEngine::class), default => app(BuiltinEngine::class) };
+            if ($engine === 'ortools') {
+                $eng->mode = $mode;
+            }
+            try {
+                $plan = $eng->plan($orders, $now);
+            } catch (\Throwable $e) {
+                if ($engine === 'builtin' || ! config('kfactorydesk.engine_fallback')) {
+                    throw $e;
+                }
+                // つながらないときは内蔵で組む（何で組んだか・なぜかを記録に残す）
+                $note = PlanRun::ENGINES[$engine].' で組めなかったので、内蔵のエンジンで組みました: '.mb_substr($e->getMessage(), 0, 300);
+                $engine = 'builtin';
+                $mode = null;
+                $eng = app(BuiltinEngine::class);
+                $plan = $eng->plan($orders, $now);
+            }
             $purchases = $eng->purchases ?? [];
+            $stats = $eng->stats ?? [];
         } catch (\Throwable $e) {
             return PlanRun::create(['at' => now(), 'user_id' => $by?->id, 'user_name' => $by?->name, 'engine' => $engine, 'reason' => $reason,
                 'status' => 'failed', 'message' => mb_substr($e->getMessage(), 0, 1000)]);
         }
 
-        return DB::transaction(function () use ($orders, $plan, $purchases, $before, $engine, $reason, $by) {
-            $run = PlanRun::create(['at' => now(), 'user_id' => $by?->id, 'user_name' => $by?->name, 'engine' => $engine, 'reason' => $reason, 'status' => 'done']);
+        return DB::transaction(function () use ($orders, $plan, $purchases, $stats, $note, $mode, $before, $engine, $reason, $by) {
+            $run = PlanRun::create(['at' => now(), 'user_id' => $by?->id, 'user_name' => $by?->name, 'engine' => $engine, 'reason' => $reason, 'status' => 'done', 'message' => $note,
+                'mode' => $mode, 'setup_minutes' => $stats['setup_minutes'] ?? null, 'setup_minutes_full' => $stats['setup_minutes_full'] ?? null]);
             $total = 0;
             $moved = 0;
             foreach ($orders as $o) {

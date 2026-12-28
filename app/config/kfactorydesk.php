@@ -12,6 +12,14 @@ return [
 
     // 計画のエンジン: builtin=内蔵（前詰め・これだけで動く）／frepple=frePPLe（別に動かしている frePPLe に API でつなぐ）
     'engine' => (string) env('KFACTORYDESK_ENGINE', 'builtin'),
+    //   ortools=OR-Tools（solver/ のソルバーにつなぐ。前の計画からなるべく動かさない組み直し・段取りを減らす並べ方）
+    'ortools' => [
+        'url' => rtrim((string) env('KFACTORYDESK_ORTOOLS_URL', ''), '/'),
+        'token' => (string) env('KFACTORYDESK_ORTOOLS_TOKEN', ''),
+        'seconds' => (int) env('KFACTORYDESK_ORTOOLS_SECONDS', 15),   // 解くのにかけてよい秒
+    ],
+    // エンジンにつながらないとき、内蔵のエンジンで組む（記録に、内蔵で組んだことと理由が残る）
+    'engine_fallback' => (bool) env('KFACTORYDESK_ENGINE_FALLBACK', false),
     'frepple' => [
         'url' => rtrim((string) env('KFACTORYDESK_FREPPLE_URL', ''), '/'),
         'user' => (string) env('KFACTORYDESK_FREPPLE_USER', ''),

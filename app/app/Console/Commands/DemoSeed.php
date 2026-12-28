@@ -154,6 +154,12 @@ class DemoSeed extends Command
             ['C004', '目薬 化粧箱', 18000, '化粧箱', 7, 5, 5, 0],
             ['C005', 'せっけん 化粧箱', 9000, '化粧箱', 8, 3, 5, 0],
         ];
+        // 段取りの組: 印刷は色（同じ色が続けば、洗いが要らないので 60分 → 20分）、貼りは貼り方（30分 → 10分）。受注の順に、わざと交互に入れてある
+        $group = fn (string $step, int $i) => match ($step) {
+            '印刷' => ['setup_key' => ['4色', '4色＋特色', '4色＋ニス'][$i % 3], 'setup_minutes_same' => 20],
+            '貼り' => ['setup_key' => ['サイド貼り', '底貼り'][$i % 2], 'setup_minutes_same' => 10],
+            default => [],
+        };
         $orders = [];
         foreach ($rows as $i => [$c, $name, $qty, $type, $ship, $boxes, $prio, $prog]) {
             $shipDate = $wd($ship);
@@ -161,7 +167,7 @@ class DemoSeed extends Command
                 'due_date' => $wd($ship + 1), 'ship_date' => $shipDate, 'carrier' => $i % 3 === 0 ? '自社便' : ($i % 3 === 1 ? '路線便' : 'チャーター便'), 'boxes' => $boxes, 'priority' => $prio]);
             foreach ($types[$type] as $k => [$sn, $rc, $setup, $per]) {
                 OrderStep::create(['order_id' => $o->id, 'seq' => ($k + 1) * 10, 'name' => $sn, 'resource_id' => $res[$rc]->id, 'setup_minutes' => $setup, 'seconds_per_unit' => $per,
-                    'pickup_date' => $rc === 'X1' ? $wd(max(1, $ship - 2)) : null]);
+                    'pickup_date' => $rc === 'X1' ? $wd(max(1, $ship - 2)) : null] + $group($sn, $i));
             }
             // 材料: まだ手を付けていない受注は、これから使う。進んでいる受注は、もう在庫から引いてある
             foreach ($typeMats[$type] as [$mc, $per]) {

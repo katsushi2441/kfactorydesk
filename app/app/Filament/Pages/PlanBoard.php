@@ -99,9 +99,14 @@ class PlanBoard extends Page
                 ->visible(fn () => (bool) auth()->user()?->canPlan())
                 ->modalHeading('計画を組み直しますか')
                 ->modalDescription('着手・完了・確定の工程は動かしません。動いた工程は、前と後の時刻で下に並びます。')
-                ->schema([TextInput::make('reason')->label('理由（記録に残ります）')->placeholder('例: 納期の変更・飛び込みの受注・機械の故障')->maxLength(200)])
+                ->schema([
+                    Select::make('mode')->label('組み直し方')->options(\App\Models\PlanRun::MODES)->default('keep')->selectablePlaceholder(false)
+                        ->visible(fn () => app(Planner::class)->engineName() === 'ortools')
+                        ->helperText('「なるべく動かさない」は、当たる所だけを動かします。「段取りを減らして並べ直す」は、同じ段取りの組を続けるように全体を並べ直します。どちらも、期限に遅れないことを先にします。'),
+                    TextInput::make('reason')->label('理由（記録に残ります）')->placeholder('例: 納期の変更・飛び込みの受注・機械の故障')->maxLength(200),
+                ])
                 ->action(function (array $data) {
-                    $r = app(Planner::class)->replan(($data['reason'] ?? '') ?: null, auth()->user());
+                    $r = app(Planner::class)->replan(($data['reason'] ?? '') ?: null, auth()->user(), null, $data['mode'] ?? null);
                     $this->run = $r->status === 'done' ? $r->id : $this->run;
                     $this->picked = null;
                     $r->status === 'done'

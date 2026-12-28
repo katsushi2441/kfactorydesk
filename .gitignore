@@ -13,3 +13,5 @@
 /frepple/pgdata/
 /frepple/log/
 __pycache__/
+/solver/.venv/
+/solver/.env

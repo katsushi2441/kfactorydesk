@@ -94,7 +94,9 @@
             <div style="color:#64748b;font-size:14px">まだ組み直していません。右上の「組み直す」で計画を作ります。</div>
         @else
             <div style="font-size:14px;margin-bottom:8px"><b>{{ $planRun->at->format('n/j H:i') }} の組み直し</b>（{{ $planRun->engineLabel() }}・{{ $planRun->user_name ?? '—' }}）@if($planRun->reason)・理由: {{ $planRun->reason }}@endif
-                ・工程 {{ $planRun->steps_total }} 件のうち <b>動いた {{ $planRun->steps_moved }} 件</b>・遅れる受注 {{ $planRun->orders_late }} 件
+                ・工程 {{ $planRun->steps_total }} 件のうち <b>動いた {{ $planRun->steps_moved }} 件</b>・遅れる受注 {{ $planRun->orders_late }} 件@if ($planRun->mode)・{{ \App\Models\PlanRun::MODES[$planRun->mode] ?? $planRun->mode }}@endif
+                @if ($planRun->setup_minutes !== null && $planRun->setup_minutes_full)・段取りの合計 {{ number_format($planRun->setup_minutes) }} 分@if ($planRun->setup_minutes < $planRun->setup_minutes_full)（同じ組を続けて {{ number_format($planRun->setup_minutes_full - $planRun->setup_minutes) }} 分 減った）@endif @endif
+                @if ($planRun->message)<div style="font-size:12.5px;color:#b45309">{{ $planRun->message }}</div>@endif
                 <a href="{{ url('/admin/plan-runs') }}" style="margin-left:8px;color:#0a9a8f;text-decoration:underline">前の組み直しを見る</a></div>
             @if ($changes->isEmpty())
                 <div style="color:#64748b;font-size:14px">動いた工程はありません。</div>

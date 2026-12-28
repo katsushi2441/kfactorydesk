@@ -1,0 +1,15 @@
+[Unit]
+Description=kfactorydesk の計画ソルバー（OR-Tools）
+After=network.target
+
+[Service]
+WorkingDirectory=%h/work/kfactorydesk/solver
+EnvironmentFile=%h/work/kfactorydesk/solver/.env
+ExecStart=%h/work/kfactorydesk/solver/.venv/bin/python server.py
+Restart=on-failure
+RestartSec=5
+CPUQuota=400%
+MemoryMax=2G
+
+[Install]
+WantedBy=default.target

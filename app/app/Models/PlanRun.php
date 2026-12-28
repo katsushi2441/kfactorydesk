@@ -10,7 +10,9 @@ class PlanRun extends Model
 {
     protected $guarded = [];
 
-    public const ENGINES = ['builtin' => '内蔵', 'frepple' => 'frePPLe'];
+    public const ENGINES = ['builtin' => '内蔵', 'frepple' => 'frePPLe', 'ortools' => 'OR-Tools'];
+
+    public const MODES = ['keep' => 'なるべく動かさない', 'pack' => '段取りを減らして並べ直す'];
 
     protected function casts(): array { return ['at' => 'datetime']; }
 
