@@ -162,7 +162,7 @@
                                 <td style="padding:6px 7px;border-bottom:1px solid #eef2f7;font-weight:700">{{ $c->step?->order?->no }}</td>
                                 <td style="padding:6px 7px;border-bottom:1px solid #eef2f7">{{ $c->step?->order?->item_name }}</td>
                                 <td style="padding:6px 7px;border-bottom:1px solid #eef2f7;white-space:nowrap">{{ $c->step?->name }}</td>
-                                <td style="padding:6px 7px;border-bottom:1px solid #eef2f7;white-space:nowrap;color:#64748b">{{ $c->before_start ? $c->before_start->format('n/j H:i').'〜'.$c->before_end?->format('H:i') : '（計画なし）' }}</td>
+                                <td style="padding:6px 7px;border-bottom:1px solid #eef2f7;white-space:nowrap;color:#64748b">{{ $c->before_start ? $c->before_start->format('n/j H:i').'〜'.$c->before_end?->format('n/j H:i') : '（計画なし）' }}</td>
                                 <td style="padding:6px 7px;border-bottom:1px solid #eef2f7;white-space:nowrap">{{ $c->after_start?->format('n/j H:i') }}〜{{ $c->after_end?->format('n/j H:i') }}</td>
                                 <td style="padding:6px 7px;border-bottom:1px solid #eef2f7;white-space:nowrap;font-weight:700;color:{{ $sh === null ? '#64748b' : ($sh > 0 ? '#b45309' : '#0f766e') }}">
                                     @if ($sh === null) 新しく入った @elseif ($sh === 0) 終わりだけ変わった @else {{ $sh > 0 ? '後ろへ' : '前へ' }} {{ abs($sh) >= 60 ? intdiv(abs($sh), 60).' 時間 ' : '' }}{{ abs($sh) % 60 }} 分@endif
