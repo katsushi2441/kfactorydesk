@@ -10,7 +10,7 @@ class PackageMove extends Model
 {
     protected $guarded = [];
 
-    public const TYPES = ['store' => '棚に入れた', 'move' => '移した', 'ship' => '積み込んだ'];
+    public const TYPES = ['store' => '棚に入れた', 'move' => '移した', 'ship' => '積み込んだ', 'use' => '使い切った'];
 
     protected function casts(): array { return ['at' => 'datetime']; }
 

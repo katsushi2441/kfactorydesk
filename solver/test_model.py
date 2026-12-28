@@ -67,4 +67,9 @@ print(14, r['steps']); assert r['steps']['1'] == [0, 150, 10, 2]
 M[0]['blocks'] = [[520, 560], [200, 300]]
 r = solve({'mode': 'pack', 'calendars': C, 'default_cal': 'd', 'machines': M, 'orders': [{'id': 1, 'deadline': 5000, 'priority': 5, 'ready': 0, 'steps': [step(1, 1, 100, 10)]}, {'id': 2, 'deadline': 5000, 'priority': 5, 'ready': 0, 'steps': [step(2, 1, 20, 10)]}], 'time_limit': 5})
 print(15, r['steps']); a, b = r['steps']['1'], r['steps']['2']; assert b[:2] == [0, 30] and a[:2] == [560, 670]   # 110分の工程は、止める時間をまたげないので、そのあとへ
+# 16. 確定の工程より前の工程のまとまり（weight 10）は、急ぎの受注より先に置く（同じ機械・どちらも 100 が期限）
+M1 = [{'id': 1, 'finite': True, 'blocks': []}]
+o = [{'id': 1, 'deadline': 100, 'priority': 1, 'ready': 0, 'steps': [step(1, 1, 90, 10)]}, {'id': '2-10', 'deadline': 100, 'priority': 5, 'weight': 10, 'ready': 0, 'steps': [step(2, 1, 90, 10)]}]
+r = solve({'mode': 'pack', 'machines': M1, 'orders': o, 'time_limit': 5}); print(16, r['steps']); assert r['steps']['2'][:2] == [0, 100] and r['steps']['1'][0] == 100
+o[1].pop('weight'); r = solve({'mode': 'pack', 'machines': M1, 'orders': o, 'time_limit': 5}); assert r['steps']['1'][:2] == [0, 100]   # 重みが無ければ、急ぎの受注が先
 print('ok')

@@ -141,6 +141,23 @@ class Planner
             }
             $late = Order::with('steps')->whereIn('status', ['open', 'making'])->get()->filter(fn (Order $o) => $o->isLate())->count();
             $run->update(['steps_total' => $total, 'steps_moved' => $moved, 'orders_late' => $late]);
+            // 確定の工程より前の工程が、確定の工程の始まりに間に合っていないときは、知らせを残す（どのエンジンでも見る）
+            $warn = [];
+            foreach (Order::chains($orders) as $o) {
+                $prev = null;
+                foreach ($o->steps as $s) {
+                    if ($s->status === 'done') {
+                        continue;
+                    }
+                    if ($prev && $s->locked && $s->status === 'todo' && $s->plan_start && $prev->plan_end && $prev->plan_end->gt($s->plan_start)) {
+                        $warn[] = $o->partLabel().' '.$s->name.'（確定・'.$s->plan_start->format('n/j H:i').' 始まり）の前の '.$prev->name.' が '.$prev->plan_end->format('n/j H:i').' に終わる';
+                    }
+                    $prev = $s;
+                }
+            }
+            if ($warn) {
+                $run->update(['message' => mb_substr(trim(($note ? $note."\n" : '').'確定の工程に、前の工程が間に合っていません。確定を外すか、後ろへ動かしてください: '.implode(' ／ ', array_slice($warn, 0, 5)).(count($warn) > 5 ? ' ほか '.(count($warn) - 5).' 件' : '')), 0, 1000)]);
+            }
             AuditLog::note('plan', '計画を組み直した（'.$run->engineLabel().'）: 動いた工程 '.$moved.' 件・遅れる受注 '.$late.' 件'.($reason ? '・理由 '.$reason : ''), $by, 'plan_run:'.$run->id);
             return $run;
         });
@@ -186,6 +203,29 @@ class Planner
             if ($hit) {
                 throw new \DomainException('その時間は、'.($names[$machineId] ?? '機械').'に動かせない工程（'.$hit->order->no.' '.$hit->name.'・'.$hit->plan_start->format('n/j H:i').'〜'.$hit->plan_end->format('n/j H:i').'）があります。');
             }
+        }
+        // 同じ受注（ロット）の前の工程が、いちばん早く進んでも終わらない時刻には置けない
+        $s->order->loadMissing(['steps', 'lots', 'packages']);
+        $t = now()->second(0);
+        $last = null;
+        foreach ($s->order->parts() as $part) {
+            if (! $part->steps->contains('id', $s->id)) {
+                continue;
+            }
+            foreach ($part->steps as $p) {
+                if ($p->id === $s->id) {
+                    break;
+                }
+                if ($p->status === 'done') {
+                    continue;
+                }
+                $t = $p->status === 'started' ? ($p->plan_end && $p->plan_end->gt($t) ? $p->plan_end->copy() : $t)
+                    : ($p->locked && $p->plan_end ? ($p->plan_end->gt($t) ? $p->plan_end->copy() : $t) : WorkCalendar::forMachine($p->resource_id)->add($t, $p->minutes()));
+                $last = $p;
+            }
+        }
+        if ($last && $t->gt($start)) {
+            throw new \DomainException('その時刻には置けません。前の工程（'.$last->name.'）が、いちばん早くても '.$t->format('n/j H:i').' に終わります。');
         }
         $s->update(['plan_start' => $start, 'plan_end' => $end, 'resource_id' => $machineId, 'locked' => true]);
         $what = $s->order->no.' '.$s->name.' を '.($machineId !== $old['resource_id'] ? ($names[$old['resource_id']] ?? '').' → '.($names[$machineId] ?? '').' ' : '').$start->format('n/j H:i').' へ';

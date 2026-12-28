@@ -14,7 +14,7 @@
    "calendars": {"0": [[始まり, 終わり], …]}, "default_cal": "0",              # 稼働している時間の一覧（時刻は、いまからの分。夜も休みも数える）
    "machines": [{"id": 1, "finite": true, "cal": "0", "blocks": [[開始, 終了], …]}],   # cal=その機械の稼働。blocks=止める時間・動かさない工程がふさぐ時間
    "tools": [{"id": 1, "capacity": 同時に使える数, "blocks": [[開始, 終了]]}],   # 人・金型。工程の "tools": [1] で使う
-   "orders": [{"id": 1, "deadline": 分, "priority": 1〜9, "ready": 分,
+   "orders": [{"id": 1, "deadline": 分, "priority": 1〜9, "weight": 遅れの重みに掛ける数（無ければ1）, "ready": 分,
                "steps": [{"id": 10, "machine": 1 か null（いまの機械）, "machines": [1, 2]（使える機械。無ければ machine だけ）, "run": 分, "setup": 分, "setup_same": 分 か null, "key": "組" か null,
                           "not_before": 分, "prev": 前の計画の開始（分）か null}]}]}
 出力:
@@ -183,7 +183,7 @@ def solve(data: dict) -> dict:
         # 遅れと、終わりの早さ
         late = md.NewIntVar(0, horizon, f'late{o["id"]}')
         md.Add(late >= prev_end - int(o['deadline']))
-        w = W_LATE * (2 if int(o.get('priority') or 5) <= 2 else 1)
+        w = W_LATE * (2 if int(o.get('priority') or 5) <= 2 else 1) * max(1, int(o.get('weight') or 1))   # weight=確定の工程より前の工程のまとまり（受注の期限より重く見る）
         terms.append(w * late)
         terms.append(W_END * prev_end)
 

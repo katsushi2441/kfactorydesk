@@ -28,6 +28,33 @@ class Package extends Model
 
     public function moves(): HasMany { return $this->hasMany(PackageMove::class)->orderByDesc('at'); }
 
+    /** 中間品（仕掛かりのパレットなど）を登録する。ラベルは 受注番号＋W＋連番（製品のラベル＝受注番号＋箱番2桁、看板＝受注番号＋工程の番号2桁 と重ならない） */
+    public static function registerWip(Order $o, int $quantity, ?User $by = null): self
+    {
+        if (! in_array($o->status, ['open', 'making'], true)) {
+            throw new \DomainException('完成・出荷・取り消しの受注には、中間品を登録できません。');
+        }
+        $n = 1;
+        while (self::where('label', $o->no.'W'.$n)->exists()) {
+            $n++;
+        }
+        $p = self::create(['label' => $o->no.'W'.$n, 'order_id' => $o->id, 'kind' => 'wip', 'box_no' => $n, 'quantity' => max(1, $quantity)]);
+        AuditLog::note('move', '中間品を登録した: '.$p->label.'（'.number_format($p->quantity).' '.$o->unit.'）', $by, 'package:'.$p->id);
+        return $p;
+    }
+
+    /** 中間品を使い切った（次の工程に入れた）ときに、棚から外す */
+    public function useUp(?User $by = null): void
+    {
+        if ($this->kind !== 'wip' || $this->shipped_at) {
+            throw new \DomainException('使い切りにできるのは、棚にある中間品だけです。');
+        }
+        $from = $this->rack_id;
+        $this->update(['rack_id' => null, 'shipped_at' => now()]);
+        PackageMove::create(['package_id' => $this->id, 'at' => now(), 'type' => 'use', 'from_rack_id' => $from, 'user_id' => $by?->id, 'user_name' => $by?->name]);
+        AuditLog::note('move', '中間品を使い切った: '.$this->label, $by, 'package:'.$this->id);
+    }
+
     public function kindLabel(): string { return self::KINDS[$this->kind] ?? (string) $this->kind; }
 
     /** 棚に入れる・別の棚へ移す */

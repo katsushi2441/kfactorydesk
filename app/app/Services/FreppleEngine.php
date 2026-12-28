@@ -105,7 +105,7 @@ class FreppleEngine
             $this->reused = true;
             return [];
         }
-        $static = md5(json_encode([$cal->shifts(), $res->map(fn ($r) => [$r->id, $r->code, $r->name, $r->kind])->all(),
+        $static = md5(json_encode(['v3', $cal->shifts(), $res->map(fn ($r) => [$r->id, $r->code, $r->name, $r->kind])->all(),
             $mats->map(fn (Material $m) => [$m->id, $m->code, $m->name, $m->supplier, $m->lead_days, $m->order_min, $m->order_multiple])->values()->all(), WorkCalendar::holidays()]));
         $st = $forceFull ? null : Cache::get(self::STATE);
         if ($st && ($st['static'] !== $static || count($st['cals']) > 200 || $this->marker() !== $st['marker'])) {
@@ -115,6 +115,8 @@ class FreppleEngine
 
         $dayNames = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
         $hm = fn (int $m) => sprintf('%02d:%02d:00', intdiv($m, 60), $m % 60);
+        // 稼働の終わりは、その時刻ちょうどを渡す（frePPLe は終わりの時刻を含めない。1分前を渡すと毎日1分短くなる）。24:00 は書けないので 23:59:59
+        $hmEnd = fn (int $m) => $m >= 1440 ? '23:59:59' : sprintf('%02d:%02d:00', intdiv($m, 60), $m % 60);
         // 休みの日・臨時の出勤日（今日から半年先まで）
         $special = [];
         foreach (WorkCalendar::holidays() as $date => $kind) {
@@ -123,7 +125,7 @@ class FreppleEngine
             }
         }
         // 稼働（calendar）の中身: 交替ごとに、曜日と時刻。夜勤（次の日まで）は、その日の分と、次の日の朝の分に分けて入れる
-        $buckets = function (string $c, WorkCalendar $wc) use ($dayNames, $hm, $special) {
+        $buckets = function (string $c, WorkCalendar $wc) use ($dayNames, $hm, $hmEnd, $special) {
             $first = $wc->shifts()[0];
             $prio = 10;   // 同じ稼働の中で、優先度が同じ行は2つ入らない（frePPLe 10.0 で実測）ので、1つずつ変える
             foreach ($wc->shifts() as $sh) {
@@ -136,12 +138,12 @@ class FreppleEngine
                     foreach ($dayNames as $i => $d) {
                         $week[$d] = in_array($i, $ds, true);
                     }
-                    $this->post('calendarbucket', ['calendar' => $c, 'value' => 1, 'priority' => $prio++, 'starttime' => $hm($from), 'endtime' => $hm($to - 1)] + $week);
+                    $this->post('calendarbucket', ['calendar' => $c, 'value' => 1, 'priority' => $prio++, 'starttime' => $hm($from), 'endtime' => $hmEnd($to)] + $week);
                 }
             }
             foreach ($special as [$date, $next, $kind]) {
                 $this->post('calendarbucket', ['calendar' => $c, 'startdate' => $date.'T00:00:00', 'enddate' => $next.'T00:00:00'] + ($kind === 'off' ? ['value' => 0, 'priority' => 2]
-                    : ['value' => 1, 'priority' => 3, 'starttime' => $hm($first['start']), 'endtime' => $hm(min(1440, $first['end']) - 1)]));
+                    : ['value' => 1, 'priority' => 3, 'starttime' => $hm($first['start']), 'endtime' => $hmEnd(min(1440, $first['end']))]));
             }
         };
         $matByName = [];
@@ -192,7 +194,11 @@ class FreppleEngine
         $fence = [];     // 受注 => 残りの工程を始めてよい時刻
         $after = [];     // 工程の id => この時刻より前には始めない（前の工程が外注で、引取日が決まっているとき）
         $outside = $res->where('kind', 'outside')->pluck('id')->flip();
-        foreach ($orders as $o) {
+        // 機械の順番まで frePPLe に決めさせるときは、ロットに分けた受注をロットごとに1件として送る（ロットごとの出荷予定日に間に合わせる）。
+        // 材料だけを見させるときは、受注ごとのまま（材料は受注ごとにまとめて持ち、最初の着手で使う）
+        $units = $this->materialsOnly ? $orders : Order::chains($orders);
+        $ukey = fn (Order $o) => $o->no.(($l = $o->lotPart()) ? '#'.$l->lot_no : '');
+        foreach ($units as $o) {
             $ready = $now->copy();
             $pick = null;
             foreach ($o->steps as $s) {
@@ -206,7 +212,7 @@ class FreppleEngine
                     }
                     $ready = $this->later($ready, $to);
                 } else {
-                    $send[$o->id][] = $s;
+                    $send[$ukey($o)][] = $s;
                     if ($pick) {
                         $after[$s->id] = $pick;
                     }
@@ -214,7 +220,7 @@ class FreppleEngine
                 $pick = $s->status !== 'done' && $s->pickup_date && $s->resource_id && $outside->has($s->resource_id)
                     ? $cal->align(Carbon::parse($s->pickup_date->toDateString().' 00:00')) : null;
             }
-            $fence[$o->id] = $ready;
+            $fence[$ukey($o)] = $ready;
         }
 
         // 機械の稼働: ふさぐ時間が変わった機械だけ、新しい稼働（calendar）を作って付けかえる
@@ -266,17 +272,27 @@ class FreppleEngine
         $resById = $res->keyBy('id');
         $bySeq = [];
         $seen = [];
-        foreach ($orders as $o) {
-            if (empty($send[$o->id])) {
+        // 計画から外れたまとまり（完成・出荷・取り消し、ロットの分け方が変わった受注）は、先に消す（工程の名前が、入れ直す分と重なるため）
+        foreach (array_keys($st['orders']) as $no) {
+            if (empty($send[$no])) {
+                $this->forget((string) $no, $st['orders'][$no]['seqs'], $st['orders'][$no]['base'] ?? (string) $no);
+                unset($st['orders'][$no]);
+                $this->sent['removed']++;
+            }
+        }
+        $matDone = [];
+        foreach ($units as $o) {
+            $k = $ukey($o);
+            if (empty($send[$k])) {
                 continue;
             }
             $ops = $opres = $opmat = [];
-            foreach (array_values($send[$o->id]) as $i => $s) {
+            foreach (array_values($send[$k]) as $i => $s) {
                 $name = $o->no.'/'.$s->seq;
                 $bySeq[$name] = $s->id;
-                $op = ['name' => $name, 'type' => 'time_per', 'location' => self::LOC, 'owner' => $o->no, 'priority' => $s->seq,
-                    'duration' => $this->dur($s->setup_minutes * 60), 'duration_per' => $this->dur((float) $s->seconds_per_unit * ($s->lot_id && $s->lot && $o->quantity > 0 ? $s->lot->quantity / $o->quantity : 1))];   // ロットの工程は、ロットの数量の分だけ
-                $notBefore = $this->later($i === 0 ? $fence[$o->id] : $now, $after[$s->id] ?? null);
+                $op = ['name' => $name, 'type' => 'time_per', 'location' => self::LOC, 'owner' => $k, 'priority' => $s->seq,
+                    'duration' => $this->dur($s->setup_minutes * 60), 'duration_per' => $this->dur((float) $s->seconds_per_unit * (! $o->lotPart() && $s->lot_id && $s->lot && $o->quantity > 0 ? $s->lot->quantity / $o->quantity : 1))];   // 受注ごとに送るとき、ロットの工程は、ロットの数量の分だけ
+                $notBefore = $this->later($i === 0 ? $fence[$k] : $now, $after[$s->id] ?? null);
                 if (! $this->materialsOnly && $notBefore->gt($now)) {
                     // fence は稼働の時間で数えられる（暦の時間で渡すと、その分だけ遅くなる。frePPLe 10.0 で実測）
                     $op['fence'] = $this->dur(WorkCalendar::forMachine($s->resource_id)->between($now, $notBefore) * 60);
@@ -287,25 +303,26 @@ class FreppleEngine
                 }
             }
             // 材料は、送る最初の工程の始まりで使う（もう在庫から引いた分は送らない）
-            foreach ($o->materials as $m) {
+            foreach (isset($matDone[$o->id]) ? [] : $o->materials as $m) {   // ロットごとに送るときも、材料は受注で1回（最初に送るロットの、最初の工程）
                 if (! $m->issued_at && $m->quantity > 0 && $o->quantity > 0 && isset($mats[$m->material_id])) {
-                    $opmat[] = ['operation' => $o->no.'/'.$send[$o->id][0]->seq, 'item' => $this->matName($mats[$m->material_id]), 'quantity' => -round($m->quantity / $o->quantity, 6), 'type' => 'start'];
+                    $opmat[] = ['operation' => $o->no.'/'.$send[$k][0]->seq, 'item' => $this->matName($mats[$m->material_id]), 'quantity' => -round($m->quantity / $o->quantity, 6), 'type' => 'start'];
                 }
             }
-            $demand = ['name' => $o->no, 'item' => $o->no, 'location' => self::LOC, 'customer' => 'customer', 'quantity' => $o->quantity,
+            $matDone[$o->id] = true;
+            $demand = ['name' => $k, 'item' => $k, 'location' => self::LOC, 'customer' => 'customer', 'quantity' => $o->quantity,
                 'due' => $o->deadline()->format('Y-m-d\TH:i:s'), 'priority' => $o->priority, 'status' => 'open'];
-            $item = ['name' => $o->no, 'description' => mb_substr($o->item_name, 0, 200)];
+            $item = ['name' => $k, 'description' => mb_substr($o->item_name, 0, 200)];
             $hash = md5(json_encode([$item, $ops, $opres, $opmat, $demand]));
-            $seen[$o->no] = true;
-            if (($st['orders'][$o->no]['hash'] ?? null) === $hash) {
+            $seen[$k] = true;
+            if (($st['orders'][$k]['hash'] ?? null) === $hash) {
                 continue;
             }
-            if (isset($st['orders'][$o->no])) {
-                $this->forget($o->no, $st['orders'][$o->no]['seqs']);
-                unset($st['orders'][$o->no]);
+            if (isset($st['orders'][$k])) {
+                $this->forget($k, $st['orders'][$k]['seqs'], $st['orders'][$k]['base'] ?? $k);
+                unset($st['orders'][$k]);
             }
             $this->put('item', [$item]);
-            $this->put('operation', [['name' => $o->no, 'type' => 'routing', 'item' => $o->no, 'location' => self::LOC]]);   // 工程の並び（親）を先に入れないと、工程（子）が入らない
+            $this->put('operation', [['name' => $k, 'type' => 'routing', 'item' => $k, 'location' => self::LOC]]);   // 工程の並び（親）を先に入れないと、工程（子）が入らない
             $this->put('operation', $ops);
             foreach ($opres as $r) {
                 $this->post('operationresource', $r);   // まとめて送ると重複と誤って判定される（frePPLe 10.0 で実測）ので1件ずつ
@@ -314,16 +331,8 @@ class FreppleEngine
                 $this->post('operationmaterial', $r);
             }
             $this->put('demand', [$demand]);
-            $st['orders'][$o->no] = ['hash' => $hash, 'seqs' => array_map(fn ($s) => $s->seq, $send[$o->id])];
+            $st['orders'][$k] = ['hash' => $hash, 'seqs' => array_map(fn ($s) => $s->seq, $send[$k]), 'base' => $o->no];
             $this->sent['orders']++;
-        }
-        // 計画から外れた受注（完成・出荷・取り消し）は消す
-        foreach (array_keys($st['orders']) as $no) {
-            if (! isset($seen[$no])) {
-                $this->forget((string) $no, $st['orders'][$no]['seqs']);
-                unset($st['orders'][$no]);
-                $this->sent['removed']++;
-            }
         }
         $st['arr'] = $this->arrivals($mats, $now, $st['arr']);
         Cache::forever(self::STATE, $st);
@@ -337,10 +346,9 @@ class FreppleEngine
         foreach ($this->get('/api/input/workorder/?format=json') as $w) {
             $id = $bySeq[$w['operation'] ?? ''] ?? null;
             if ($id && ! empty($w['startdate']) && ! empty($w['enddate'])) {
-                // 秒の端数は分にそろえる（始まりは切り捨て、終わりは切り上げ）。端数が残ると、次の工程と数十秒重なって見える
-                $ws = Carbon::parse($w['startdate'], $now->getTimezone())->second(0);
-                $we = Carbon::parse($w['enddate'], $now->getTimezone());
-                $out[$id] = [$ws, $we->second > 0 ? $we->addMinute()->second(0) : $we];
+                // 秒の端数は分にそろえる（始まりも終わりも切り上げ）。始まりだけ切り捨てると、前の工程の終わりと1分重なる
+                $up = fn (Carbon $t) => $t->second > 0 ? $t->addMinute()->second(0) : $t;
+                $out[$id] = [$up(Carbon::parse($w['startdate'], $now->getTimezone())), $up(Carbon::parse($w['enddate'], $now->getTimezone()))];
             }
         }
         if (! $out) {
@@ -351,7 +359,8 @@ class FreppleEngine
             if ($mid && ! empty($p['startdate']) && ! empty($p['enddate']) && (float) $p['quantity'] > 0) {
                 $peg = [];
                 foreach ((array) ($p['plan']['pegging'] ?? []) as $no => $q) {
-                    $peg[(string) $no] = round((float) $q, 2);
+                    $no = preg_replace('/#\d+$/', '', (string) $no);   // ロットごとに送った受注は、受注番号にまとめる
+                    $peg[$no] = round(($peg[$no] ?? 0) + (float) $q, 2);
                 }
                 $this->supplies[] = [$mid, round((float) $p['quantity'], 2), Carbon::parse($p['startdate'], $now->getTimezone()), Carbon::parse($p['enddate'], $now->getTimezone()), $peg, (string) ($p['status'] ?? '')];
                 if (($p['status'] ?? '') !== 'proposed') {
@@ -379,10 +388,10 @@ class FreppleEngine
     }
 
     /** 受注1件分を frePPLe から消す。品目を消すと受注と工程の並びも消えるが、工程（子）は残るので先に消す（実測） */
-    private function forget(string $no, array $seqs): void
+    private function forget(string $no, array $seqs, ?string $base = null): void
     {
         foreach ($seqs as $seq) {
-            $this->del('/api/input/operation/'.rawurlencode($no.'/'.$seq).'/');
+            $this->del('/api/input/operation/'.rawurlencode(($base ?? $no).'/'.$seq).'/');
         }
         $this->del('/api/input/operation/'.rawurlencode($no).'/');
         $this->del('/api/input/item/'.rawurlencode($no).'/');

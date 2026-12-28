@@ -53,12 +53,21 @@ class PackageResource extends Resource
                 TextColumn::make('quantity')->label('数量')->numeric()->alignEnd(),
                 TextColumn::make('order.ship_date')->label('出荷予定')->date('n/j（D）')->sortable(),
                 TextColumn::make('stored_at')->label('棚に入れた')->dateTime('n/j H:i')->placeholder('—'),
-                TextColumn::make('shipped_at')->label('積み込み')->dateTime('n/j H:i')->placeholder('—'),
+                TextColumn::make('shipped_at')->label('積み込み')->dateTime('n/j H:i')->placeholder('—')->description(fn (Package $p) => $p->kind === 'wip' && $p->shipped_at ? '使い切った' : null),
             ])
             ->filters([
                 SelectFilter::make('rack_id')->label('棚')->options(fn () => Rack::orderBy('code')->get()->mapWithKeys(fn ($r) => [$r->id => $r->label()]))->searchable(),
                 TernaryFilter::make('shipped')->label('積み込み')->placeholder('まだのもの')->trueLabel('積み込み済み')->falseLabel('まだのもの')
                     ->queries(true: fn ($q) => $q->whereNotNull('shipped_at'), false: fn ($q) => $q->whereNull('shipped_at'), blank: fn ($q) => $q->whereNull('shipped_at')),
+            ])
+            ->recordActions([
+                \Filament\Actions\Action::make('useUp')->label('使い切った')->color('gray')->requiresConfirmation()
+                    ->modalDescription('この中間品を、次の工程に入れて使い切ったものとして、棚から外します。')
+                    ->visible(fn (Package $p) => $p->kind === 'wip' && ! $p->shipped_at)
+                    ->action(function (Package $p): void {
+                        $p->useUp(auth()->user());
+                        \Filament\Notifications\Notification::make()->title('使い切りにしました: '.$p->label)->success()->send();
+                    }),
             ])
             ->defaultSort('label');
     }

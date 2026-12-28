@@ -251,5 +251,17 @@ with sync_playwright() as p:
     ok('分納: 先のロットだけ出荷済みになり、受注は残る', re.search(r'ロット1: [^\n]*出荷済み', body) is not None and re.search(r'ロット2: [^\n]*(受注|製造中)', body) is not None and '・製造中' in body, [l for l in body.split('\n') if 'ロット' in l][:2]); shot(pg, '19_lot_shipped')
     ok('担当は計画を直すボタンが出ない', go(pg, '/admin/plan-board') == 200 and pg.locator('button:has-text("組み直す")').count() == 0)
     ok('担当はマスタに入れない', go(pg, '/admin/machines') == 403)
+    # 中間品: 棚の現物の画面で登録 → 現場の画面で読める → 使い切りにする
+    go(pg, '/admin/packages'); pg.click('button:has-text("中間品を登録")'); pg.wait_for_timeout(900)
+    pg.locator('.fi-modal select').first.select_option(index=1); pg.locator('.fi-modal input[type="number"]').first.fill('300')
+    pg.locator('.fi-modal button[type=submit]').first.click(); pg.wait_for_timeout(1500); body = pg.inner_text('body')
+    m = re.search(r'中間品を登録しました: (\S+)', body); find = lambda code: (pg.locator('.fi-ta input[type=search]').first.fill(code), pg.wait_for_timeout(1500))   # 一覧は何ページかあるので、ラベルで探す
+    if m: find(m.group(1))
+    ok('中間品を登録できる', m is not None and m.group(1) in pg.inner_text('table'), m.group(1) if m else body[:200])
+    if m:
+        go(pg, '/admin/floor'); pg.click('button:has-text("調べる")'); pg.wait_for_timeout(600); scan(pg, m.group(1)); ok('中間品のラベルを現場の画面で読める', '中間品' in pg.inner_text('body'))
+        go(pg, '/admin/packages'); find(m.group(1)); row = pg.locator('tr', has_text=m.group(1)); row.locator('button:has-text("使い切った")').click(); pg.wait_for_timeout(700)
+        pg.locator('.fi-modal button:visible:has-text("確定")').last.click(); pg.wait_for_timeout(1500)
+        ok('中間品を使い切りにできる', '使い切りにしました' in pg.inner_text('body') and m.group(1) not in pg.inner_text('table'))
     pg.close(); b.close()
 print('%d / %d 通過' % (sum(res), len(res))); sys.exit(0 if all(res) else 1)

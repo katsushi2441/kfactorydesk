@@ -85,7 +85,7 @@ class OrtoolsEngine
                     }
                     if ($steps) {
                         // 動かさない工程より前の工程は、その工程が始まるまでに終わらせる（別のまとまりとして渡す）
-                        $payload[] = ['id' => $oid.'-'.$s->seq, 'deadline' => $at($from), 'priority' => (int) $o->priority, 'ready' => $at($ready), 'steps' => $steps];
+                        $payload[] = ['id' => $oid.'-'.$s->seq, 'deadline' => $at($from), 'priority' => (int) $o->priority, 'weight' => 10, 'ready' => $at($ready), 'steps' => $steps];   // 受注の期限より重く見る
                         $steps = [];
                     }
                     $ready = $this->later($ready, $to);
