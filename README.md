@@ -13,13 +13,15 @@ Laravel 13 ＋ Filament 5（どちらも MIT）で作り、PHP 8.3 と SQLite �
 - **計画のエンジンは差しかえられる**。本体は受注・工程・機械を持ち、エンジンには「動かしてよい工程の開始と終了」だけを出させる。
   - 内蔵（`builtin`）: 前詰め・有限能力。これだけで動く。
   - frePPLe（`frepple`）: 別に動かしている frePPLe Community Edition（MIT）に REST API でつなぐ。frePPLe のコードは入れていない。
+  - OR-Tools（`ortools`）: `solver/` の小さなサービスで、機械ごとの順番を決める。
+  - frePPLe＋OR-Tools（`frepple_ortools`）: 材料は frePPLe、機械の順番は OR-Tools。主に使うのはこれ。
 - **組み直しは必ず差分を残す**。組み直すたびに、動いた工程の前と後の時刻を記録する（`plan_runs`・`plan_changes`）。
 - **着手・完了・確定の工程は動かさない**。確定は、計画ボードで帯を選んで付け外しする。
-- 表の呼び方は frePPLe にそろえてある（受注=demand／工程=operation／機械=resource）。
+- 呼び方は frePPLe に当てはめやすくしてある（受注が demand／工程が operation／機械が resource に当たる）。
 
 ## できること
 
-- **受注**: 受注番号・得意先・品名・数量・納期・出荷予定日・運送便・箱数・優先度。工程の型を選ぶと工程が写り、受注ごとに直せる。取り消しはできるが、消えない。
+- **受注**: 受注番号・得意先・品名・数量・納期・出荷予定日・運送便・箱数・優先度。工程の型を選ぶと工程が写り、受注ごとに直せる。まだ着手していない受注は消せる。進んだ受注は取り消しにして残す。
 - **工程**: 受注ごとに、順番・機械（か外注先）・段取り（分）・1個あたり（秒）・外注の引取日。かかる時間は「段取り＋数量×1個あたり」。
 - **計画ボード**: 機械ごとに、工程がいつからいつまで入っているかを帯で見せる（稼働の時間だけを横に並べる）。期限に遅れる受注は赤。
   - 「組み直す」: 理由を書いて組み直す。動いた工程が、機械・受注番号・前・後・ずれで並ぶ。
@@ -85,7 +87,8 @@ KFACTORYDESK_FREPPLE_PASSWORD=
 php artisan kfactorydesk:make-admin A0001 "山田 太郎" admin@example.co.jp   # 最初の管理者を作る（パスワードは1回だけ表示）
 php artisan kfactorydesk:demo-seed [--fresh]     # 架空の紙器の工場「くらげ紙器」の見本を入れる（--fresh は全部消して入れ直す。デモ専用）
 php artisan kfactorydesk:replan [--reason=…] [--show]   # 計画を組み直す（--show で機械ごとの計画を出す）
-php artisan kfactorydesk:replan --ping           # frePPLe につながるかを確かめる
+php artisan kfactorydesk:replan --ping           # 設定してある frePPLe と OR-Tools につながるか（合言葉も）を確かめる
+php artisan kfactorydesk:check-plan              # 計画が決まりを守っているかを点検する
 php artisan kfactorydesk:mcp-call                # AI の入口（SSH）
 ```
 
@@ -114,7 +117,7 @@ $R composer install
 $R php artisan migrate:fresh --force
 $R php artisan kfactorydesk:demo-seed --fresh
 docker run -d --name kfactorydesk-dev -u $(id -u):$(id -g) --network host -v $PWD/app:/app -w /app kexpense-dev php artisan serve --host=127.0.0.1 --port=18412
-/usr/bin/python3 scripts/flow_test.py http://127.0.0.1:18412 <デモのパスワード>   # 画面を操作して35項目（frePPLe は36項目）を確かめる。画面は outputs/screens/
+/usr/bin/python3 scripts/flow_test.py http://127.0.0.1:18412 <デモのパスワード>   # 画面を操作して確かめる（3つのエンジンにつながる所で 61 項目）。画面は outputs/screens/
 ```
 
 ## OR-Tools（計画のエンジン・入れるときだけ）
@@ -176,7 +179,7 @@ cd frepple && printf 'FREPPLE_DB_PASSWORD=%s\n' "$(openssl rand -hex 16)" > .env
   - SECRET_KEY を持つ者は frePPLe のどのユーザーにもなれる。本体の `.env` は 600 にして、外に出さない。
 - 本体のデータが正。frePPLe には、組み直しのたびに、前と違う分だけを送る。frePPLe はこのシステム専用に1つ動かす。
 - 外注の引取日は、外注の次の工程を「引取日の始業より前には置かせない」形で渡す。
-- 確かめ方: `.env` を `KFACTORYDESK_ENGINE=frepple` にして見本を入れ直し、`scripts/flow_test.py` を通す（36項目。内蔵は35項目・OR-Tools は37項目。3つともつながる所では、内蔵のままで38項目）。
+- 確かめ方: `.env` を `KFACTORYDESK_ENGINE=frepple` にして見本を入れ直し、`scripts/flow_test.py` を通す。
 
 ## ライセンス
 

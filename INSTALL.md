@@ -42,7 +42,7 @@ php artisan optimize
 6. 「受注」で受注を入れ、工程の型を選ぶ。「計画ボード」で「組み直す」を押すと、計画ができる
 7. 受注の「看板・ラベル」を印刷し、現場で「現場（バーコード）」の画面を開いて読む
 
-先に見本で試すときは `php artisan kfactorydesk:demo-seed --fresh`（架空の紙器の工場「くらげ紙器」のデータを入れる。**いまのデータを全部消す**ので、本番のデータを入れたあとは使わない）。
+先に見本で試すときは `php artisan kfactorydesk:demo-seed --fresh`（架空の紙器の工場「くらげ紙器」のデータを入れる。**いまのデータを、社員とアカウントも含めて全部消す**ので、本番のデータを入れたあとは使わない。見本のあとで自社のデータを入れるときは、`make-admin` で管理者を作り直す）。
 
 ## 計画のエンジン
 
@@ -81,7 +81,7 @@ cd frepple && printf 'FREPPLE_DB_PASSWORD=%s\n' "$(openssl rand -hex 16)" > .env
 
 本体とエンジンを別のサーバーに置くときは、エンジンの入口を、本体のサーバーの番地からだけ通す（nginx の `allow` と `deny all` など）。エンジンの入口を、だれでも届く所に出さない。
 
-`.env` を直したら `php artisan optimize`。つながるかは `php artisan kfactorydesk:replan --ping` で確かめる。`KFACTORYDESK_ENGINE_FALLBACK=true` にすると、エンジンにつながらないときに内蔵で組み、そのことを組み直しの記録に残す。
+`.env` を直したら `php artisan optimize`。つながるかは `php artisan kfactorydesk:replan --ping` で確かめる（設定してある frePPLe と OR-Tools の両方。OR-Tools は合言葉が合っているかも見る）。`KFACTORYDESK_ENGINE_FALLBACK=true` にすると、エンジンにつながらないときに内蔵で組み、そのことを組み直しの記録に残す。
 
 計画が決まりを守っているか（機械の重なり・人と金型の数・工程の順番・休みの日・機械の稼働の時間）は、`php artisan kfactorydesk:check-plan` で点検できる。
 

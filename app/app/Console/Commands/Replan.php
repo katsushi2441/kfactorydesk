@@ -10,14 +10,29 @@ use Illuminate\Console\Command;
 /** 計画を組み直す（画面の「組み直す」と同じ）。--show で、機械ごとの計画を並べて出す */
 class Replan extends Command
 {
-    protected $signature = 'kfactorydesk:replan {--reason=コマンドから} {--engine= : このときだけ使うエンジン（builtin・frepple・ortools。無ければ設定のもの）} {--mode= : OR-Tools のときの組み直し方（keep=なるべく動かさない pack=段取りを減らして並べ直す）} {--show : 組み直したあとの計画を出す} {--ping : frePPLe につながるかだけ確かめる}';
+    protected $signature = 'kfactorydesk:replan {--reason=コマンドから} {--engine= : このときだけ使うエンジン（frepple_ortools・builtin・ortools・frepple。無ければ設定のもの）} {--mode= : OR-Tools のときの組み直し方（keep=なるべく動かさない pack=段取りを減らして並べ直す）} {--show : 組み直したあとの計画を出す} {--ping : 設定してある frePPLe と OR-Tools につながるかだけ確かめる}';
 
     protected $description = '計画を組み直し、動いた工程の数を出す';
 
     public function handle(Planner $planner): int
     {
         if ($this->option('ping')) {
-            $this->info(app(FreppleEngine::class)->ping());
+            $n = 0;
+            foreach (['frepple' => FreppleEngine::class, 'ortools' => \App\Services\OrtoolsEngine::class] as $key => $class) {
+                if (! config("kfactorydesk.$key.url")) {
+                    continue;
+                }
+                $n++;
+                try {
+                    $this->info(app($class)->ping());
+                } catch (\Throwable $e) {
+                    $this->error($e->getMessage());
+                    return self::FAILURE;
+                }
+            }
+            if (! $n) {
+                $this->line('frePPLe も OR-Tools も設定がありません（内蔵のエンジンで動きます）。');
+            }
             return self::SUCCESS;
         }
         $run = $planner->replan((string) $this->option('reason'), null, null, $this->option('mode'), $this->option('engine'));

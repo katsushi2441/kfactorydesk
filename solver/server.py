@@ -21,6 +21,8 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == '/health':
+            if self.headers.get('Authorization') and not self._auth():   # 合言葉を付けて聞かれたときは、合っているかも答える
+                return self._send(401, {'error': 'unauthorized'})
             return self._send(200, {'ok': True})
         self._send(404, {'error': 'not found'})
 

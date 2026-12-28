@@ -70,7 +70,7 @@ class FloorScan extends Page
     {
         $raw = $this->code;
         $this->code = '';
-        $hit = Floor::identify($raw);
+        $hit = Floor::identify($raw, $this->mode === 'step' ? 'step' : null);
         if ($hit['type'] === 'empty') {
             return;
         }
@@ -165,7 +165,7 @@ class FloorScan extends Page
         }
         $s = $hit['step'];
         $this->stepId = $s->id;
-        $this->say('ok', '看板 '.$s->order->no.' '.$s->name.'（'.$s->statusLabel().'）', [$s->order->item_name.'・'.number_format($s->order->quantity).' '.$s->order->unit, ($s->resource?->name ?? '機械なし'),
+        $this->say('ok', '看板 '.$s->order->no.' '.$s->name.'（'.$s->statusLabel().'）', [$s->order->item_name.'・'.number_format($s->lot?->quantity ?? $s->order->quantity).' '.$s->order->unit, ($s->resource?->name ?? '機械なし'),
             '計画 '.($s->plan_start ? $s->plan_start->format('n/j H:i').'〜'.$s->plan_end->format('n/j H:i') : 'まだ無い')]);
     }
 
@@ -178,7 +178,8 @@ class FloorScan extends Page
         try {
             $act === 'start' ? $s->start(auth()->user()) : $s->finish(auth()->user());
             $o = $s->order->fresh();
-            $this->say('ok', $s->order->no.' '.$s->name.' を'.($act === 'start' ? '着手にしました' : '完了にしました'), $o->status === 'made' ? ['この受注は全部の工程が終わりました。製品のラベル '.$o->boxes.' 箱ぶんを印刷して、棚に入れてください。'] : []);
+            $this->say('ok', $s->order->no.' '.$s->name.' を'.($act === 'start' ? '着手にしました' : '完了にしました'), $o->status === 'made' ? ['この受注は全部の工程が終わりました。製品のラベル '.$o->boxes.' 箱ぶんを印刷して、棚に入れてください。']
+                : (($lot = $s->lot?->fresh()) && $lot->status === 'made' ? ['ロット '.$lot->lot_no.' ができました。製品のラベル '.$lot->boxes.' 箱ぶんを印刷して、棚に入れてください。'] : []));
         } catch (\DomainException $e) {
             $this->say('ng', $e->getMessage(), []);
         }

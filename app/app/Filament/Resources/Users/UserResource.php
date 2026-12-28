@@ -69,7 +69,7 @@ class UserResource extends Resource
             TextInput::make('name')->label('表示する名前')->required(),
             TextInput::make('email')->label('メール')->email()->unique(ignoreRecord: true)->helperText('Google Workspace／Microsoft 365 で入るときに照らし合わせます'),
             Select::make('role')->label('役割')->options(User::ROLES)->default('staff')->required()
-                ->helperText('担当＝現場で読む・実績を入れる・棚を動かす／責任者＝受注・工程・計画の組み直し／管理者＝マスタ・社員・アカウント・記録'),
+                ->helperText('担当＝現場で読む・実績を入れる・棚を動かす／責任者＝受注・工程・計画の組み直し・マスタ／管理者＝社員・アカウント・記録'),
             Toggle::make('active')->label('使う（外すとログインできません）')->default(true)->inline(false),
         ]);
     }

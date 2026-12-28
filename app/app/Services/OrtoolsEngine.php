@@ -152,7 +152,10 @@ class OrtoolsEngine
 
     public function ping(): string
     {
-        $r = Http::timeout(4)->get(config('kfactorydesk.ortools.url').'/health');
+        $r = Http::timeout(4)->withToken((string) config('kfactorydesk.ortools.token'))->get(config('kfactorydesk.ortools.url').'/health');
+        if ($r->status() === 401) {
+            throw new RuntimeException('OR-Tools のソルバーの合言葉が合いません（KFACTORYDESK_ORTOOLS_TOKEN と、ソルバーの SOLVER_TOKEN）。');
+        }
         if (! $r->successful()) {
             throw new RuntimeException('OR-Tools のソルバーにつながりません（HTTP '.$r->status().'）。');
         }
