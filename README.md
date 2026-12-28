@@ -89,12 +89,17 @@ php artisan kfactorydesk:replan --ping           # frePPLe につながるかを
 php artisan kfactorydesk:mcp-call                # AI の入口（SSH）
 ```
 
+## 配布
+
+- kappstore: https://kappstore.exbridge.jp/app.php?id=510d8b6ef7d9ed68 （出品名は変えない。売るものの置き場は `kfactorydesk-sales/`・手元の git のみ）
+- 配布用の zip は `bash deploy/build_kit.sh`（`outputs/kfactorydesk-kit-YYYYMMDD.zip`）。導入の手順は `INSTALL.md`
+
 ## デモ
 
 https://proto.exbridge.jp/kfactorydesk/ （架空の紙器の工場「くらげ紙器」のデータ・1時間ごとに元に戻る）
 
 `bash deploy/deploy_demo.sh` で置く（本体 `~/kfactorydesk_demo_app`・ログインの値は `aixec/.env` の `KFACTORYDESK_DEMO_PASSWORD`）。
-デモのいつものエンジンは内蔵。OR-Tools と frePPLe は、このサーバー（0.3）で動いているものに、heteml の出口の番地からだけ通す入口（`deploy/nginx-kfactorydesk-engines.conf` → `/etc/nginx/conf.d/kfactorydesk-engines.conf`・18414 と 18415）でつなぎ、「組み直す」の窓で選ぶ。接続先と合言葉は `aixec/.env` の `KFACTORYDESK_DEMO_ORTOOLS_*`・`KFACTORYDESK_DEMO_FREPPLE_*`。入口やサービスが止まっているときは選択に出ず、内蔵だけで動く。frePPLe は手元の開発と同じ1つを使うので、手元で frePPLe の試験をしている間にデモで frePPLe を選ぶと、計画が混ざることがある。
+デモのいつものエンジンは frePPLe＋OR-Tools。OR-Tools と frePPLe は、このサーバー（0.3）で動いているものに、heteml の出口の番地からだけ通す入口（`deploy/nginx-kfactorydesk-engines.conf` → `/etc/nginx/conf.d/kfactorydesk-engines.conf`・18414 と 18415）でつなぎ、「組み直す」の窓で選ぶ。接続先と合言葉は `aixec/.env` の `KFACTORYDESK_DEMO_ORTOOLS_*`・`KFACTORYDESK_DEMO_FREPPLE_*`。入口やサービスが止まっているときは選択に出ず、内蔵だけで動く。frePPLe は手元の開発と同じ1つを使うので、手元で frePPLe の試験をしている間にデモで frePPLe を選ぶと、計画が混ざることがある。
 kdeck のゴール `kfactorydesk-demo-reset`（`kurage_web/backend/kfactorydesk_demo_reset_jobs.py`）が1時間ごとに見本へ戻す。
 説明ページの画面は、見本を入れ直した直後に `/usr/bin/python3 scripts/demo_screens.py <URL> <デモのパスワード>` で撮り直す（`demo/img/`）。
 
@@ -120,7 +125,7 @@ docker run -d --name kfactorydesk-dev -u $(id -u):$(id -g) --network host -v $PW
 cd solver && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 printf 'SOLVER_HOST=127.0.0.1\nSOLVER_PORT=18413\nSOLVER_TOKEN=%s\n' "$(openssl rand -hex 24)" > .env && chmod 600 .env
 cp kfactorydesk-solver.service ~/.config/systemd/user/ && systemctl --user enable --now kfactorydesk-solver   # Docker で動かすなら solver/Dockerfile
-.venv/bin/python test_model.py    # 式の確かめ（4つの例）
+.venv/bin/python test_model.py    # 式の確かめ（15例）
 ```
 
 本体の `.env`: `KFACTORYDESK_ENGINE=ortools`・`KFACTORYDESK_ORTOOLS_URL=http://127.0.0.1:18413`・`KFACTORYDESK_ORTOOLS_TOKEN=`（ソルバーの SOLVER_TOKEN と同じ）・`KFACTORYDESK_ORTOOLS_SECONDS=15`（解くのにかけてよい秒）。

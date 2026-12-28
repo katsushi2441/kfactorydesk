@@ -157,6 +157,8 @@ footer{border-top:1px solid var(--line);background:#fff;font-size:13px;color:var
   <section class="s">
     <h2>関連するページ</h2>
     <ul>
+      <li><a href="https://kappstore.exbridge.jp/app.php?id=510d8b6ef7d9ed68#ref=kfactorydesk-demo">Kurage Factory Desk の販売ページ（Kurage App Store・ソースコード一式）</a></li>
+      <li><a href="https://exbridge.jp/vibeblog/2026-12-29-oss-seisan-kanri-system-frepple-or-tools.html#ref=kfactorydesk-demo">オープンソースで生産管理システムを開発（設計の記事）</a></li>
       <li><a href="https://proto.exbridge.jp/korderdesk/#ref=kfactorydesk-demo">Kurage Order Desk のデモ（見積依頼から出荷まで、いま誰待ちかが分かる受発注）</a></li>
       <li><a href="https://proto.exbridge.jp/kattend/#ref=kfactorydesk-demo">Kurage 勤怠管理のデモ（打刻・申請と承認・月の締め）</a></li>
       <li><a href="https://proto.exbridge.jp/kbarcode/#ref=kfactorydesk-demo">Kurage バーコード照合のデモ（スマホで撮って、登録した番号と照合）</a></li>
