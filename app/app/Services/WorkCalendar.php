@@ -38,7 +38,30 @@ class WorkCalendar
     /** @return int[] */
     public function days(): array { return $this->days; }
 
-    public function isWorkday(Carbon $d): bool { return in_array($d->dayOfWeek, $this->days, true); }
+    /** 休みの日・臨時の出勤日（日付 => off/work）。1回の処理のあいだは覚えておく */
+    private static ?array $holidays = null;
+
+    public static function forgetHolidays(): void { self::$holidays = null; }
+
+    /** @return array<string, string> */
+    public static function holidays(): array
+    {
+        if (self::$holidays === null) {
+            try {
+                self::$holidays = \App\Models\Holiday::query()->get(['date', 'kind'])->mapWithKeys(fn ($h) => [$h->date->toDateString() => $h->kind])->all();
+            } catch (\Throwable) {
+                self::$holidays = [];   // 表がまだ無いとき（入れた直後の移行の前）
+            }
+        }
+        return self::$holidays;
+    }
+
+    /** 稼働する日か: 休みの日は稼働しない。臨時の出勤日は、休みの曜日でも稼働する */
+    public function isWorkday(Carbon $d): bool
+    {
+        $k = self::holidays()[$d->toDateString()] ?? null;
+        return $k === 'off' ? false : ($k === 'work' ? true : in_array($d->dayOfWeek, $this->days, true));
+    }
 
     /** その時刻が稼働の外なら、次に稼働が始まる時刻へ進める */
     public function align(Carbon $t): Carbon

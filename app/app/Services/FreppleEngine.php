@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Machine;
 use App\Models\Material;
 use App\Models\MaterialArrival;
+use App\Models\Order;
 use App\Models\ResourceStop;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -56,13 +57,26 @@ class FreppleEngine
         try {
             return $this->sync($orders, $now, false);
         } catch (\Throwable $e) {
-            if ($this->full) {
-                throw $e;
-            }
+            // 1回だけ、少し待って全部送り直す（控えとのずれ・frePPLe 側の一時の混み合いは、これで直る）
             Cache::forget(self::STATE);
+            Cache::forget(self::STATE.'.result');
+            sleep(4);
             return $this->sync($orders, $now, true);
         }
     }
+
+    /**
+     * 材料だけを見させる（frePPLe＋OR-Tools の組み合わせのとき）。機械をふさぐ時間・工程の fence は送らない。
+     * 機械の順番は OR-Tools が決めるので、frePPLe からは「どの受注が、どの在庫・入荷・発注の案を使うか」だけをもらう。
+     * 送る中身が前と同じなら、計画を走らせずに前の結果を使う（ガントを手で動かしたあとの組み直しを速くする）。
+     */
+    public bool $materialsOnly = false;
+
+    /** 材料の入り方（plan() のあとに読む）: [material_id, 数, 始まり, 入る日, [受注番号 => 数], proposed か confirmed] */
+    public array $supplies = [];
+
+    /** 直近の組み直しで、frePPLe の計画を走らせずに前の結果を使ったか */
+    public bool $reused = false;
 
     /** 直近の組み直しで、全部送り直したか（記録・確かめ用） */
     public bool $full = false;
@@ -72,13 +86,27 @@ class FreppleEngine
 
     private function sync(Collection $orders, Carbon $now, bool $forceFull): array
     {
-        $this->purchases = [];
+        $this->purchases = $this->supplies = [];
+        $this->reused = false;
         $this->sent = ['orders' => 0, 'removed' => 0];
         $cal = new WorkCalendar();
         $res = Machine::where('active', true)->orderBy('id')->get();
         $mats = Material::where('active', true)->orderBy('id')->get()->keyBy('id');
+        // 材料だけを見させるとき: 材料に関わる中身（受注の数・期限・優先度・使う材料、在庫、入荷の予定、休みの日）が前と同じ日のままなら、
+        // frePPLe には何も送らず、前の結果を使う。機械・時刻・確定だけが変わった組み直し（ガントの手直し）は、ここで終わる
+        $msig = md5(json_encode([$now->toDateString(), WorkCalendar::holidays(),
+            $orders->map(fn (Order $o) => [$o->no, $o->quantity, $o->deadline()->format('Y-m-d H:i'), $o->priority,
+                $o->materials->filter(fn ($m) => ! $m->issued_at)->map(fn ($m) => [$m->material_id, (float) $m->quantity])->values()->all()])->values()->all(),
+            $mats->map(fn (Material $m) => [$m->id, (float) $m->on_hand, $m->lead_days, $m->order_min, $m->order_multiple])->values()->all(),
+            MaterialArrival::whereNull('received_at')->orderBy('id')->get()->map(fn ($a) => [$a->material_id, (float) $a->quantity, (string) $a->due_date])->all()]));
+        if ($this->materialsOnly && ! $forceFull && ($old = Cache::get(self::STATE.'.result')) && $old['sig'] === $msig) {
+            $tz = $now->getTimezone();
+            $this->supplies = array_map(fn ($r) => [$r[0], $r[1], Carbon::parse($r[2], $tz), Carbon::parse($r[3], $tz), $r[4], $r[5]], $old['supplies']);
+            $this->reused = true;
+            return [];
+        }
         $static = md5(json_encode([$cal->startMin(), $cal->endMin(), $cal->days(), $res->map(fn ($r) => [$r->id, $r->code, $r->name, $r->kind])->all(),
-            $mats->map(fn (Material $m) => [$m->id, $m->code, $m->name, $m->supplier, $m->lead_days, $m->order_min, $m->order_multiple])->values()->all()]));
+            $mats->map(fn (Material $m) => [$m->id, $m->code, $m->name, $m->supplier, $m->lead_days, $m->order_min, $m->order_multiple])->values()->all(), WorkCalendar::holidays()]));
         $st = $forceFull ? null : Cache::get(self::STATE);
         if ($st && ($st['static'] !== $static || count($st['cals']) > 200 || $this->marker() !== $st['marker'])) {
             $st = null;
@@ -92,6 +120,22 @@ class FreppleEngine
         }
         $hm = fn (int $m) => sprintf('%02d:%02d:00', intdiv($m, 60), $m % 60);
         $bucket = fn (string $c) => ['calendar' => $c, 'value' => 1, 'priority' => 10, 'starttime' => $hm($cal->startMin()), 'endtime' => $hm($cal->endMin() - 1).''] + $week;
+        // 休みの日・臨時の出勤日（今日から半年先まで）。稼働（calendar）ごとに入れる
+        $special = [];
+        foreach (WorkCalendar::holidays() as $date => $kind) {
+            if ($date >= $now->toDateString() && $date <= $now->copy()->addDays(183)->toDateString()) {
+                $next = Carbon::parse($date)->addDay()->toDateString();
+                $special[] = $kind === 'off'
+                    ? ['value' => 0, 'priority' => 2, 'startdate' => $date.'T00:00:00', 'enddate' => $next.'T00:00:00']
+                    : ['value' => 1, 'priority' => 3, 'startdate' => $date.'T00:00:00', 'enddate' => $next.'T00:00:00', 'starttime' => $hm($cal->startMin()), 'endtime' => $hm($cal->endMin() - 1)];
+            }
+        }
+        $buckets = function (string $c) use ($bucket, $special) {
+            $this->post('calendarbucket', $bucket($c));
+            foreach ($special as $b) {
+                $this->post('calendarbucket', ['calendar' => $c] + $b);
+            }
+        };
         $matByName = [];
         foreach ($mats as $m) {
             $matByName[$this->matName($m)] = $m->id;
@@ -104,7 +148,7 @@ class FreppleEngine
             $this->param('plan.webservice', 'false');   // 計画を frePPLe の中に常駐させない（使わない。計画のタスクが 17 秒 → 11 秒・実測）
             $this->param('kfactorydesk.sync', $st['marker']);
             $this->put('calendar', [['name' => self::CAL, 'defaultvalue' => 0]]);
-            $this->post('calendarbucket', $bucket(self::CAL));
+            $buckets(self::CAL);
             $this->put('location', [['name' => self::LOC, 'available' => self::CAL]]);
             $this->put('customer', [['name' => 'customer']]);
             // 機械。外注先は能力を数えない
@@ -170,14 +214,14 @@ class FreppleEngine
             if ($r->kind === 'outside') {
                 continue;
             }
-            $bl = array_map(fn ($b) => [$b[0]->format('Y-m-d\TH:i:s'), $b[1]->format('Y-m-d\TH:i:s')], $blocked[$r->id] ?? []);
+            $bl = $this->materialsOnly ? [] : array_map(fn ($b) => [$b[0]->format('Y-m-d\TH:i:s'), $b[1]->format('Y-m-d\TH:i:s')], $blocked[$r->id] ?? []);
             $want = $bl ? 'wt-'.$r->id.'-'.substr(md5(json_encode($bl)), 0, 10) : self::CAL;
             if (($st['rescal'][$r->id] ?? self::CAL) === $want) {
                 continue;
             }
             if ($want !== self::CAL && ! in_array($want, $st['cals'], true)) {
                 $this->put('calendar', [['name' => $want, 'defaultvalue' => 0]]);
-                $this->post('calendarbucket', $bucket($want));
+                $buckets($want);
                 foreach ($bl as [$f, $t]) {
                     $this->post('calendarbucket', ['calendar' => $want, 'value' => 0, 'priority' => 1, 'startdate' => $f, 'enddate' => $t]);
                 }
@@ -223,7 +267,7 @@ class FreppleEngine
                 $op = ['name' => $name, 'type' => 'time_per', 'location' => self::LOC, 'owner' => $o->no, 'priority' => $s->seq,
                     'duration' => $this->dur($s->setup_minutes * 60), 'duration_per' => $this->dur((float) $s->seconds_per_unit)];
                 $notBefore = $this->later($i === 0 ? $fence[$o->id] : $now, $after[$s->id] ?? null);
-                if ($notBefore->gt($now)) {
+                if (! $this->materialsOnly && $notBefore->gt($now)) {
                     // fence は稼働の時間で数えられる（暦の時間で渡すと、その分だけ遅くなる。frePPLe 10.0 で実測）
                     $op['fence'] = $this->dur($cal->between($now, $notBefore) * 60);
                 }
@@ -289,12 +333,16 @@ class FreppleEngine
         if (! $out) {
             throw new RuntimeException('frePPLe から計画が返ってきませんでした。');
         }
-        foreach ($this->get('/api/input/purchaseorder/?format=json&status=proposed') as $p) {
+        foreach ($this->get('/api/input/purchaseorder/?format=json') as $p) {
             $mid = $matByName[$p['item'] ?? ''] ?? null;
             if ($mid && ! empty($p['startdate']) && ! empty($p['enddate']) && (float) $p['quantity'] > 0) {
                 $peg = [];
                 foreach ((array) ($p['plan']['pegging'] ?? []) as $no => $q) {
                     $peg[(string) $no] = round((float) $q, 2);
+                }
+                $this->supplies[] = [$mid, round((float) $p['quantity'], 2), Carbon::parse($p['startdate'], $now->getTimezone()), Carbon::parse($p['enddate'], $now->getTimezone()), $peg, (string) ($p['status'] ?? '')];
+                if (($p['status'] ?? '') !== 'proposed') {
+                    continue;
                 }
                 // 発注する日が休みの日なら、その前の稼働日にする（早く発注するぶんには困らない）。今日より前にはしない
                 $orderAt = Carbon::parse($p['startdate'], $now->getTimezone());
@@ -303,6 +351,9 @@ class FreppleEngine
                 }
                 $this->purchases[] = [$mid, round((float) $p['quantity'], 2), $orderAt, Carbon::parse($p['enddate'], $now->getTimezone()), $peg];
             }
+        }
+        if ($this->materialsOnly) {
+            Cache::forever(self::STATE.'.result', ['sig' => $msig, 'supplies' => array_map(fn ($r) => [$r[0], $r[1], $r[2]->format('Y-m-d H:i:s'), $r[3]->format('Y-m-d H:i:s'), $r[4], $r[5]], $this->supplies)]);
         }
         return $out;
     }

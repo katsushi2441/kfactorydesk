@@ -49,10 +49,10 @@
                 @endforeach
             </table></div>
             <p style="font-size:12.5px;color:#64748b;margin-top:6px">計画は、この案のとおりに材料が入るものとして組んであります。発注したら「入荷の予定にする」を押してください。次の組み直しから、発注済みとして数えます。</p>
-        @elseif ($engine === 'frepple' && $planRun?->engine === 'frepple')
+        @elseif (in_array($planRun?->engine, ['frepple', 'frepple_ortools'], true))
             <p style="font-size:13.5px;color:#0f766e">いまの計画では、発注が要る材料はありません。</p>
         @else
-            <p style="font-size:13.5px;color:#475569">内蔵のエンジンは、材料を見ずに計画します。足りるかどうかは、上の表の過不足で確かめてください。<br>計画のエンジンを frePPLe にすると、材料が入る日に合わせて工程を置き、足りない分を「いつまでに・いくつ発注するか」の案にして、ここに出します。</p>
+            <p style="font-size:13.5px;color:#475569">内蔵のエンジンは、材料を見ずに計画します。足りるかどうかは、上の表の過不足で確かめてください。<br>計画のエンジンを frePPLe＋OR-Tools（か frePPLe）にすると、材料が入る日に合わせて工程を置き、足りない分を「いつまでに・いくつ発注するか」の案にして、ここに出します。</p>
         @endif
     </div>
 

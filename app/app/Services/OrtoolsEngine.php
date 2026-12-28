@@ -20,6 +20,9 @@ class OrtoolsEngine
 {
     public string $mode = 'keep';
 
+    /** 受注の id => 材料がそろう時刻（frePPLe＋OR-Tools の組み合わせのとき。最初に動かす工程を、これより前に置かない） */
+    public array $materialReady = [];
+
     /** 解いたあとの数（段取りの合計など） */
     public array $stats = [];
 
@@ -44,6 +47,7 @@ class OrtoolsEngine
             $ready = $now->copy();
             $pick = null;
             $steps = [];
+            $mat = $this->materialReady[$o->id] ?? null;
             foreach ($o->steps as $s) {
                 $isOut = $s->resource_id && ($machines[$s->resource_id]->kind ?? '') === 'outside';
                 if ($s->status === 'done') {
@@ -64,10 +68,12 @@ class OrtoolsEngine
                     $setup = (int) $s->setup_minutes;
                     $run = max(1, $s->minutes() - $setup);
                     $steps[] = ['id' => $s->id, 'machine' => $s->resource_id && isset($machines[$s->resource_id]) ? $s->resource_id : null,
+                        'machines' => $isOut ? null : array_values(array_filter($s->candidates(), fn ($id) => isset($machines[$id]) && $machines[$id]->kind !== 'outside')),
                         'run' => $run, 'setup' => $setup,
                         'setup_same' => $s->setup_key !== null && $s->setup_key !== '' && $s->setup_minutes_same !== null ? min($setup, (int) $s->setup_minutes_same) : null,
-                        'key' => $s->setup_key ?: null, 'not_before' => $pick ? $at($pick) : 0,
+                        'key' => $s->setup_key ?: null, 'not_before' => max($pick ? $at($pick) : 0, $mat ? $at($mat) : 0),
                         'prev' => $s->plan_start ? $at($s->plan_start) : null];
+                    $mat = null;   // 材料は、最初に動かす工程の始まりで使う
                 }
                 // 外注は、引取日の始業までは戻ってこない（次の工程はそれより前に置かない）
                 $pick = $s->status !== 'done' && $isOut && $s->pickup_date ? $cal->align(Carbon::parse($s->pickup_date->toDateString().' 00:00')) : null;
@@ -88,15 +94,15 @@ class OrtoolsEngine
         if (($tk = (string) config('kfactorydesk.ortools.token')) !== '') {
             $req = $req->withToken($tk);
         }
-        $r = $req->post($url.'/solve', ['mode' => $this->mode, 'time_limit' => $limit, 'machines' => $ms, 'orders' => $payload]);
+        $r = $req->post($url.'/solve', ['mode' => $this->mode, 'time_limit' => $limit, 'quiet' => (float) config('kfactorydesk.ortools.quiet', 3) * ($this->mode === 'pack' ? 2 : 1), 'machines' => $ms, 'orders' => $payload]);
         if (! $r->successful()) {
             throw new RuntimeException('OR-Tools のソルバーが計画を返しませんでした（HTTP '.$r->status().'）: '.mb_substr((string) ($r->json('error') ?? $r->body()), 0, 300));
         }
         $this->stats = (array) $r->json('stats') + ['status' => $r->json('status')];
         $out = [];
-        foreach ((array) $r->json('steps') as $id => [$a, $b]) {
-            $st = $cal->align($cal->add($base, (int) $a));
-            $out[(int) $id] = [$st, $this->later($st, $cal->add($base, (int) $b))];
+        foreach ((array) $r->json('steps') as $id => $row) {
+            $st = $cal->align($cal->add($base, (int) $row[0]));
+            $out[(int) $id] = [$st, $this->later($st, $cal->add($base, (int) $row[1])), isset($row[3]) ? (int) $row[3] : null];
         }
         return $out;
     }

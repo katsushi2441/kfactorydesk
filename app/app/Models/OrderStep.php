@@ -20,7 +20,7 @@ class OrderStep extends Model
     protected function casts(): array
     {
         return ['plan_start' => 'datetime', 'plan_end' => 'datetime', 'actual_start' => 'datetime', 'actual_end' => 'datetime',
-            'pickup_date' => 'date', 'locked' => 'boolean', 'seconds_per_unit' => 'float'];
+            'pickup_date' => 'date', 'locked' => 'boolean', 'seconds_per_unit' => 'float', 'resource_options' => 'array'];
     }
 
     public function order(): BelongsTo { return $this->belongsTo(Order::class); }
@@ -32,6 +32,17 @@ class OrderStep extends Model
     {
         $q = (int) ($this->order?->quantity ?? 0);
         return max(1, (int) ceil($this->setup_minutes + $q * $this->seconds_per_unit / 60));
+    }
+
+    /**
+     * この工程に使える機械（いまの機械を先頭に）。外注先は、ほかと入れかえない
+     *
+     * @return int[]
+     */
+    public function candidates(): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', array_merge([$this->resource_id], (array) $this->resource_options)))));
+        return $this->resource_id ? $ids : [];
     }
 
     /** 組み直しで動かさない工程（着手・完了・確定） */

@@ -20,4 +20,18 @@ assert r['steps']['1'][1] <= 130 and r['steps']['2'][1] <= 260
 o = [{'id': 1, 'deadline': 3000, 'priority': 5, 'ready': 50, 'steps': [step(1, 1, 60), step(2, 2, 1080, 0), step(3, 1, 40, 20, nb=1500)]}]
 r = solve({'mode': 'pack', 'machines': M, 'orders': o, 'time_limit': 5}); print(4, r['steps'])
 assert r['steps']['1'][0] >= 50 and r['steps']['3'][0] >= 1500 and r['steps']['2'][0] >= r['steps']['1'][1]
+# 5. 使える機械が2台: 1台に4件が重なる → 2台に分かれて、どちらも期限に間に合う
+M3 = [{'id': 1, 'finite': True, 'blocks': []}, {'id': 3, 'finite': True, 'blocks': []}]
+def alt(k, key=None): d = step(k, 1, 100, 20, 5 if key else None, key); d['machines'] = [1, 3]; return d
+o = [{'id': k, 'deadline': 260, 'priority': 5, 'ready': 0, 'steps': [alt(k)]} for k in range(1, 5)]
+r = solve({'mode': 'pack', 'machines': M3, 'orders': o, 'time_limit': 5}); print(5, r['status'], r['steps'])
+assert sorted(x[3] for x in r['steps'].values()) == [1, 1, 3, 3] and all(x[1] <= 260 for x in r['steps'].values())
+# 6. 動かさない: 前の計画どおりに置けるなら、機械も時刻も変えない
+o = [{'id': k, 'deadline': 5000, 'priority': 5, 'ready': 0, 'steps': [dict(alt(k), prev=(k - 1) * 150)]} for k in range(1, 4)]
+r = solve({'mode': 'keep', 'machines': M3, 'orders': o, 'time_limit': 5}); print(6, r['steps'])
+assert all(r['steps'][str(k)][0] == (k - 1) * 150 and r['steps'][str(k)][3] == 1 for k in range(1, 4))
+# 7. 段取りの組と、使える機械: A A B B が2台に分かれるとき、同じ組を同じ機械にまとめる
+o = [{'id': k, 'deadline': 5000, 'priority': 5, 'ready': 0, 'steps': [alt(k, key)]} for k, key in enumerate(['A', 'B', 'A', 'B'], 1)]
+r = solve({'mode': 'pack', 'machines': M3, 'orders': o, 'time_limit': 8}); print(7, r['steps'], r['stats']['setup_minutes'])
+assert r['stats']['setup_minutes'] <= 20 + 5 + 20 + 5
 print('ok')

@@ -4,6 +4,7 @@ name: kfactorydesk-frepple
 services:
   db:
     image: postgres:17
+    command: postgres -c max_connections=300   # 既定の100だと、全部送り直しが続いたときに足りなくなる（2026-12-29 実測）
     restart: unless-stopped
     environment:
       POSTGRES_USER: frepple

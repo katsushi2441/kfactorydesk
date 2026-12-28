@@ -10,7 +10,7 @@ class PlanRun extends Model
 {
     protected $guarded = [];
 
-    public const ENGINES = ['builtin' => '内蔵', 'frepple' => 'frePPLe', 'ortools' => 'OR-Tools'];
+    public const ENGINES = ['builtin' => '内蔵', 'frepple_ortools' => 'frePPLe＋OR-Tools', 'ortools' => 'OR-Tools', 'frepple' => 'frePPLe'];
 
     public const MODES = ['keep' => 'なるべく動かさない', 'pack' => '段取りを減らして並べ直す'];
 

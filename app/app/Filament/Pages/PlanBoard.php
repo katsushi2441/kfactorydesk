@@ -68,7 +68,73 @@ class PlanBoard extends Page
 
     public function today(): void { $this->from = now()->toDateString(); }
 
-    public function pick(int $id): void { $this->picked = $this->picked === $id ? null : $id; }
+    public function pick(int $id): void
+    {
+        $this->picked = $this->picked === $id ? null : $id;
+        $s = $this->picked ? OrderStep::find($id) : null;
+        $this->moveAt = $s?->plan_start?->format('Y-m-d\TH:i') ?? '';
+        $this->moveMachine = $s?->resource_id;
+    }
+
+    public string $moveAt = '';      // 手直しの欄: 動かす先の時刻
+    public ?int $moveMachine = null; // 手直しの欄: 動かす先の機械
+
+    /** 稼働日だけを横に並べた日（ガントの横軸） */
+    private function dayList(): array
+    {
+        $cal = new WorkCalendar();
+        $out = [];
+        $d = Carbon::parse($this->from)->startOfDay();
+        for ($i = 0; $i < 60 && count($out) < $this->days; $i++, $d = $d->copy()->addDay()) {
+            if ($cal->isWorkday($d)) {
+                $out[] = $d->copy();
+            }
+        }
+        return $out;
+    }
+
+    /** ガントの帯を、つかんで落とした（$pct は、落とした行の左端からの位置 0〜100） */
+    public function moveStep(int $id, int $machineId, float $pct): void
+    {
+        $cal = new WorkCalendar();
+        $days = $this->dayList();
+        if (! $days) {
+            return;
+        }
+        $span = $cal->endMin() - $cal->startMin();
+        $x = max(0, min(99.999, $pct)) / 100 * count($days);
+        $i = (int) floor($x);
+        $min = (int) (round(($x - $i) * $span / 10) * 10);   // 10分きざみ
+        $this->applyMove($id, $machineId, $days[$i]->copy()->addMinutes($cal->startMin() + min($min, $span - 10)));
+    }
+
+    /** 手直しの欄から動かす */
+    public function moveTo(): void
+    {
+        if (! $this->picked || $this->moveAt === '') {
+            Notification::make()->title('動かす先の時刻を入れてください。')->danger()->send();
+            return;
+        }
+        $s = OrderStep::find($this->picked);
+        $this->applyMove($this->picked, $this->moveMachine ?: (int) $s?->resource_id, Carbon::parse($this->moveAt));
+    }
+
+    private function applyMove(int $id, int $machineId, Carbon $at): void
+    {
+        if (! $this->guard() || ! ($s = OrderStep::with('order.steps')->find($id))) {
+            return;
+        }
+        try {
+            $run = app(Planner::class)->move($s, $machineId, $at, auth()->user());
+            $this->run = $run->id;
+            $this->picked = $id;
+            $s->refresh();
+            Notification::make()->title($s->order->no.' '.$s->name.' を '.$s->plan_start->format('n/j H:i').' に置いて確定にしました')
+                ->body('まわりを組み直しました（'.$run->engineLabel().'）。動いた工程 '.$run->steps_moved.' 件・遅れる受注 '.$run->orders_late.' 件。')->success()->send();
+        } catch (\Throwable $e) {
+            Notification::make()->title('動かせませんでした')->body($e->getMessage())->danger()->persistent()->send();
+        }
+    }
 
     private function guard(): bool
     {
@@ -103,9 +169,9 @@ class PlanBoard extends Page
                     Select::make('engine')->label('計画のエンジン')->options(fn () => app(Planner::class)->engines())->selectablePlaceholder(false)->live()
                         ->default(fn () => array_key_exists(app(Planner::class)->engineName(), app(Planner::class)->engines()) ? app(Planner::class)->engineName() : 'builtin')
                         ->visible(fn () => count(app(Planner::class)->engines()) > 1)
-                        ->helperText('内蔵＝前から詰める（一瞬）。OR-Tools＝なるべく動かさない・段取りを減らす（15秒まで）。frePPLe＝材料が入る日に合わせ、期限から逆算して置く（15秒ほど）。'),
+                        ->helperText('frePPLe＋OR-Tools＝材料がそろう日を frePPLe が出し、機械の順番を OR-Tools が決める（主のエンジン）。内蔵＝前から詰める（一瞬・材料は見ない）。OR-Tools＝材料を見ない。frePPLe＝期限から逆算して置く。'),
                     Select::make('mode')->label('組み直し方')->options(\App\Models\PlanRun::MODES)->default('keep')->selectablePlaceholder(false)
-                        ->visible(fn ($get) => ($get('engine') ?: app(Planner::class)->engineName()) === 'ortools')
+                        ->visible(fn ($get) => in_array($get('engine') ?: app(Planner::class)->engineName(), ['ortools', 'frepple_ortools'], true))
                         ->helperText('「なるべく動かさない」は、当たる所だけを動かします。「段取りを減らして並べ直す」は、同じ段取りの組を続けるように全体を並べ直します。どちらも、期限に遅れないことを先にします。'),
                     TextInput::make('reason')->label('理由（記録に残ります）')->placeholder('例: 納期の変更・飛び込みの受注・機械の故障')->maxLength(200),
                 ])
@@ -191,7 +257,7 @@ class PlanBoard extends Page
                     $r = min(100, $l + 0.25);
                 }
                 $late = $s->order->isLate();
-                $bars[] = ['id' => $s->id, 'left' => round($l, 3), 'width' => round($r - $l, 3), 'no' => $s->order->no, 'name' => $s->name, 'item' => $s->order->item_name,
+                $bars[] = ['drag' => $s->status === 'todo', 'id' => $s->id, 'left' => round($l, 3), 'width' => round($r - $l, 3), 'no' => $s->order->no, 'name' => $s->name, 'item' => $s->order->item_name,
                     'status' => $s->status, 'locked' => $s->locked, 'late' => $late, 'moved' => $changed->has($s->id), 'hl' => $this->order && $s->order->no === $this->order,
                     'tip' => $s->order->no.' '.$s->order->item_name.'｜'.$s->name.'｜'.$s->plan_start->format('n/j H:i').'〜'.$s->plan_end->format('n/j H:i').'｜'.$s->statusLabel().($s->locked ? '・確定' : '').($late ? '・遅れ' : '')];
             }
@@ -210,7 +276,8 @@ class PlanBoard extends Page
 
         return ['dayList' => $dayList, 'rows' => $rows, 'planRun' => $run, 'changes' => $changes, 'late' => $late, 'nowPos' => $nowPos,
             'pickedStep' => $this->picked ? OrderStep::with(['order.customer', 'resource'])->find($this->picked) : null,
-            'engine' => app(Planner::class)->engineName(), 'canPlan' => (bool) auth()->user()?->canPlan(),
+            'engine' => app(Planner::class)->engineName(), 'canPlan' => (bool) auth()->user()?->canPlan(), 'machineNames' => Machine::pluck('name', 'id'),
+            'moveMachines' => $this->picked && ($ps = OrderStep::find($this->picked)) ? Machine::whereIn('id', $ps->candidates())->orderBy('sort')->pluck('name', 'id') : collect(),
             'hours' => sprintf('%s〜%s', config('kfactorydesk.work_start'), config('kfactorydesk.work_end'))];
     }
 }

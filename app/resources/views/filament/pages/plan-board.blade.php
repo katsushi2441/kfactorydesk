@@ -28,7 +28,39 @@
         <span><i style="display:inline-block;width:14px;height:10px;background:repeating-linear-gradient(45deg,#cbd5e1,#cbd5e1 3px,#f1f5f9 3px,#f1f5f9 6px)"></i> 機械を止める時間</span>
     </div>
 
-    <div style="overflow-x:auto;background:#fff;border:1px solid #e5e7eb;border-radius:12px">
+    @if ($canPlan)
+        <div style="font-size:12.5px;color:#475569">「まだ」の帯は、つかんで動かせます（左右＝時刻・上下＝代わりに使える機械）。落とした位置で確定にして、まわりを組み直します。
+            <span wire:loading wire:target="moveStep,moveTo" style="color:#c2410c;font-weight:700">　組み直しています…</span></div>
+    @endif
+    <div style="overflow-x:auto;background:#fff;border:1px solid #e5e7eb;border-radius:12px"
+        x-data="{
+            d: null, dragged: false,
+            down(e) {
+                const el = e.target.closest('[data-drag]');
+                if (!el || e.button !== 0) return;
+                this.d = { el, x: e.clientX, y: e.clientY, on: false };
+            },
+            move(e) {
+                const d = this.d; if (!d) return;
+                const dx = e.clientX - d.x, dy = e.clientY - d.y;
+                if (!d.on && Math.abs(dx) + Math.abs(dy) < 6) return;
+                d.on = true;
+                d.el.style.transform = `translate(${dx}px, ${dy}px)`; d.el.style.zIndex = 9; d.el.style.opacity = .85; d.el.style.pointerEvents = 'none';
+                e.preventDefault();
+            },
+            up(e) {
+                const d = this.d; this.d = null;
+                if (!d || !d.on) return;
+                this.dragged = true; setTimeout(() => this.dragged = false, 50);
+                const row = [...$el.querySelectorAll('[data-row]')].find(x => { const b = x.getBoundingClientRect(); return e.clientY >= b.top && e.clientY <= b.bottom; });
+                const r = d.el.getBoundingClientRect();
+                const back = () => { d.el.style.transform = ''; d.el.style.zIndex = ''; d.el.style.opacity = ''; d.el.style.pointerEvents = ''; };
+                if (!row) return back();
+                const box = row.getBoundingClientRect();
+                $wire.moveStep(Number(d.el.dataset.drag), Number(row.dataset.row), (r.left - box.left) / box.width * 100).then(back);
+            },
+        }"
+        @if ($canPlan) x-on:pointerdown="down($event)" x-on:pointermove.window="move($event)" x-on:pointerup.window="up($event)" x-on:click.capture="if (dragged) { $event.stopImmediatePropagation(); $event.preventDefault(); }" @endif>
         <div style="min-width:980px">
             <div style="display:flex;border-bottom:2px solid #e2e8f0;background:#f8fafc;font-size:13px;color:#475569">
                 <div style="width:150px;flex:none;padding:7px 10px;font-weight:700">機械</div>
@@ -41,7 +73,7 @@
             @foreach ($rows as $row)
                 <div style="display:flex;border-bottom:1px solid #eef2f7">
                     <div style="width:150px;flex:none;padding:10px;font-size:13.5px"><b>{{ $row['machine']->name }}</b><div style="font-size:11.5px;color:#94a3b8">{{ $row['machine']->code }}@if($row['machine']->kind === 'outside')・外注@endif</div></div>
-                    <div style="flex:1;position:relative;height:54px;background-image:linear-gradient(to right,#e2e8f0 1px,transparent 1px);background-size:{{ 100 / $n }}% 100%">
+                    <div data-row="{{ $row['machine']->id }}" style="flex:1;position:relative;height:54px;background-image:linear-gradient(to right,#e2e8f0 1px,transparent 1px);background-size:{{ 100 / $n }}% 100%">
                         @foreach ($row['stops'] as $st)
                             <div title="{{ $st['tip'] }}" style="position:absolute;top:0;bottom:0;left:{{ $st['left'] }}%;width:{{ $st['width'] }}%;background:repeating-linear-gradient(45deg,#cbd5e1,#cbd5e1 4px,#f1f5f9 4px,#f1f5f9 8px);opacity:.85">
                                 @if ($canPlan)<button type="button" wire:click="removeStop({{ $st['id'] }})" wire:confirm="この止める時間を消しますか" title="消す" style="position:absolute;top:1px;right:2px;font-size:11px;color:#475569;background:#fff;border-radius:4px;padding:0 4px">×</button>@endif
@@ -50,8 +82,8 @@
                         @if ($nowPos !== null)<div style="position:absolute;top:0;bottom:0;left:{{ $nowPos }}%;width:2px;background:#ef4444;z-index:3" title="いま"></div>@endif
                         @foreach ($row['bars'] as $i => $b)
                             @php [$bg, $fg] = $color($b); $sel = $picked === $b['id']; @endphp
-                            <button type="button" wire:click="pick({{ $b['id'] }})" title="{{ $b['tip'] }}"
-                                style="position:absolute;top:{{ $row['machine']->kind === 'outside' ? 6 + ($i % 3) * 15 : 9 }}px;height:{{ $row['machine']->kind === 'outside' ? 13 : 36 }}px;left:{{ $b['left'] }}%;width:{{ $b['width'] }}%;background:{{ $bg }};color:{{ $fg }};border-radius:5px;overflow:hidden;white-space:nowrap;font-size:11px;line-height:1.25;text-align:left;padding:1px 4px;z-index:2;
+                            <button type="button" wire:click="pick({{ $b['id'] }})" title="{{ $b['tip'] }}" wire:key="bar-{{ $b['id'] }}-{{ $b['left'] }}-{{ $row['machine']->id }}" @if ($canPlan && $b['drag']) data-drag="{{ $b['id'] }}" @endif
+                                style="touch-action:none;{{ $canPlan && $b['drag'] ? 'cursor:grab;' : '' }}position:absolute;top:{{ $row['machine']->kind === 'outside' ? 6 + ($i % 3) * 15 : 9 }}px;height:{{ $row['machine']->kind === 'outside' ? 13 : 36 }}px;left:{{ $b['left'] }}%;width:{{ $b['width'] }}%;background:{{ $bg }};color:{{ $fg }};border-radius:5px;overflow:hidden;white-space:nowrap;font-size:11px;line-height:1.25;text-align:left;padding:1px 4px;z-index:2;
                                 border:{{ $b['locked'] ? '2px solid #0f766e' : '1px solid rgba(15,23,42,.18)' }};{{ $b['moved'] ? 'border-bottom:3px solid #f59e0b;' : '' }}{{ $sel || $b['hl'] ? 'outline:3px solid #f97316;outline-offset:1px;z-index:4;' : '' }}">
                                 <b>{{ substr($b['no'], -4) }}</b> {{ $b['name'] }}@if($row['machine']->kind !== 'outside')<br>{{ $b['item'] }}@endif
                             </button>
@@ -75,6 +107,19 @@
                 @endif
                 <a href="{{ url('/admin/orders/'.$pickedStep->order_id.'/edit') }}" style="{{ $btn }}">受注を開く</a>
             </div>
+            @if ($canPlan && $pickedStep->status === 'todo' && $pickedStep->plan_start)
+                <div style="flex-basis:100%;display:flex;flex-wrap:wrap;gap:8px;align-items:center;border-top:1px dashed #fed7aa;padding-top:10px">
+                    <b>手で動かす</b>
+                    @if ($moveMachines->count() > 1)
+                        <select wire:model="moveMachine" data-move-machine style="{{ $btn }}">
+                            @foreach ($moveMachines as $mid => $mname)<option value="{{ $mid }}">{{ $mname }}</option>@endforeach
+                        </select>
+                    @endif
+                    <input type="datetime-local" wire:model="moveAt" data-move-at step="600" style="{{ $btn }}">
+                    <button type="button" wire:click="moveTo" style="{{ $btn }};background:#0f766e;color:#fff;border-color:#0f766e;font-weight:700">ここに置いて組み直す</button>
+                    <span style="font-size:12.5px;color:#9a3412">置いた工程は確定になり、ほかの工程がよけます。</span>
+                </div>
+            @endif
         </div>
     @endif
 
@@ -109,7 +154,7 @@
                         @foreach ($changes as $c)
                             @php $sh = $c->shiftMinutes(); @endphp
                             <tr wire:click="pick({{ $c->order_step_id }})" style="cursor:pointer;{{ $picked === $c->order_step_id ? 'background:#fff7ed' : '' }}">
-                                <td style="padding:6px 7px;border-bottom:1px solid #eef2f7;white-space:nowrap">{{ $c->step?->resource?->name }}</td>
+                                <td style="padding:6px 7px;border-bottom:1px solid #eef2f7;white-space:nowrap">@if ($c->before_resource_id)<span style="color:#64748b">{{ $machineNames[$c->before_resource_id] ?? '—' }} →</span> <b style="color:#c2410c">{{ $machineNames[$c->after_resource_id] ?? '—' }}</b>@else{{ $c->step?->resource?->name }}@endif</td>
                                 <td style="padding:6px 7px;border-bottom:1px solid #eef2f7;font-weight:700">{{ $c->step?->order?->no }}</td>
                                 <td style="padding:6px 7px;border-bottom:1px solid #eef2f7">{{ $c->step?->order?->item_name }}</td>
                                 <td style="padding:6px 7px;border-bottom:1px solid #eef2f7;white-space:nowrap">{{ $c->step?->name }}</td>

@@ -27,6 +27,7 @@ class BuiltinEngine
             $busy[$st->resource_id][] = [$st->from_at->getTimestamp(), $st->to_at->getTimestamp()];
         }
         $outside = Machine::where('kind', 'outside')->pluck('id')->flip();
+        $active = Machine::where('active', true)->pluck('id')->flip();
 
         // 動かさない工程が機械をふさぐ時間
         foreach ($orders as $o) {
@@ -63,14 +64,25 @@ class BuiltinEngine
                 }
                 $isOut = $s->resource_id && $outside->has($s->resource_id);
                 [$st, $en] = $this->place($cal, $busy[$s->resource_id] ?? [], $ready, $s->minutes(), $isOut);
+                $use = $s->resource_id;
+                // 使える機械が2台以上あれば、一番早く終わる機械にする（同じなら、いまの機械のまま）
+                foreach ($isOut ? [] : array_slice($s->candidates(), 1) as $rid) {
+                    if ($outside->has($rid) || ! $active->has($rid)) {
+                        continue;
+                    }
+                    [$st2, $en2] = $this->place($cal, $busy[$rid] ?? [], $ready, $s->minutes(), false);
+                    if ($en2->lt($en)) {
+                        [$st, $en, $use] = [$st2, $en2, $rid];
+                    }
+                }
                 if ($isOut && $s->pickup_date) {   // 外注は、引取日の始業までは戻ってこない
                     $pick = $cal->align(Carbon::parse($s->pickup_date->toDateString().' 00:00'));
                     $en = $this->later($en, $pick);
                 }
-                if ($s->resource_id && ! $isOut) {
-                    $busy[$s->resource_id][] = [$st->getTimestamp(), $en->getTimestamp()];
+                if ($use && ! $isOut) {
+                    $busy[$use][] = [$st->getTimestamp(), $en->getTimestamp()];
                 }
-                $out[$s->id] = [$st, $en];
+                $out[$s->id] = [$st, $en, $use];
                 $ready = $en->copy();
             }
         }

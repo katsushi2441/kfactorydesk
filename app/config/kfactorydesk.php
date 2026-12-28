@@ -17,6 +17,7 @@ return [
         'url' => rtrim((string) env('KFACTORYDESK_ORTOOLS_URL', ''), '/'),
         'token' => (string) env('KFACTORYDESK_ORTOOLS_TOKEN', ''),
         'seconds' => (int) env('KFACTORYDESK_ORTOOLS_SECONDS', 15),   // 解くのにかけてよい秒
+        'quiet' => (float) env('KFACTORYDESK_ORTOOLS_QUIET', 3),   // この秒数のあいだ答えが良くならなければ切り上げる（段取りを減らすときは2倍。0 なら最後まで）
     ],
     // エンジンにつながらないとき、内蔵のエンジンで組む（記録に、内蔵で組んだことと理由が残る）
     'engine_fallback' => (bool) env('KFACTORYDESK_ENGINE_FALLBACK', false),

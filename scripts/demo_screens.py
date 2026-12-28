@@ -6,6 +6,12 @@ from PIL import Image, ImageDraw, ImageFont
 from playwright.sync_api import sync_playwright
 BASE = sys.argv[1].rstrip('/'); PW = sys.argv[2]
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'demo', 'img'); os.makedirs(OUT, exist_ok=True)
+import json as _json, pathlib as _pl
+_HOL = {h['date'] for h in _json.loads((_pl.Path(__file__).resolve().parent.parent / 'app/database/data/demo_holidays.json').read_text())}
+def workday(d):
+    # 見本の工場の稼働日（平日で、休みの日でない）
+    return d.weekday() < 5 and d.strftime('%Y-%m-%d') not in _HOL
+
 def login(b, lid, w=1400, h=1000):
     pg = b.new_page(viewport={'width': w, 'height': h}, locale='ja-JP')
     pg.goto(BASE + '/admin/login'); pg.wait_for_load_state('networkidle')
@@ -20,7 +26,7 @@ with sync_playwright() as p:
     d = datetime.datetime.now()
     while True:
         d += datetime.timedelta(days=1)
-        if d.weekday() < 5: break
+        if workday(d): break
     pg.click('button:has-text("機械を止める")'); pg.wait_for_timeout(700)
     pg.locator('.fi-modal select').first.select_option(index=1)
     ins = pg.locator('.fi-modal input[type="datetime-local"]'); ins.nth(0).fill(d.strftime('%Y-%m-%dT08:00')); ins.nth(1).fill(d.strftime('%Y-%m-%dT17:00'))

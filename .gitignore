@@ -15,3 +15,7 @@
 __pycache__/
 /solver/.venv/
 /solver/.env
+/app/storage/framework/views/*.php
+/app/storage/framework/cache/data/
+/app/storage/framework/sessions/*
+/app/storage/logs/*.log

@@ -88,6 +88,7 @@ class OrderResource extends Resource
                     Select::make('resource_id')->label('機械・外注先')->options(fn () => Machine::where('active', true)->orderBy('sort')->get()->mapWithKeys(fn ($r) => [$r->id => $r->code.' '.$r->name]))->columnSpan(3),
                     TextInput::make('setup_minutes')->label('段取り（分）')->numeric()->default(0)->minValue(0)->columnSpan(2),
                     TextInput::make('seconds_per_unit')->label('1個あたり（秒）')->numeric()->default(0)->minValue(0)->columnSpan(2),
+                    Select::make('resource_options')->label('代わりに使える機械')->multiple()->options(fn () => Machine::where('active', true)->where('kind', 'machine')->orderBy('sort')->get()->mapWithKeys(fn ($r) => [$r->id => $r->code.' '.$r->name]))->columnSpan(6),
                     TextInput::make('setup_key')->label('段取りの組')->maxLength(40)->placeholder('用紙・色・抜型など')->columnSpan(3),
                     TextInput::make('setup_minutes_same')->label('同じ組が続くときの段取り（分）')->numeric()->minValue(0)->columnSpan(3),
                     DatePicker::make('pickup_date')->label('外注の引取日')->columnSpan(2),

@@ -9,13 +9,13 @@
   4. 早く終わるほうを少しだけ好む（決め手が無いときに前へ寄せる）
 
 入力:
-  {"mode": "keep"|"pack", "time_limit": 秒,
+  {"mode": "keep"|"pack", "time_limit": 秒, "quiet": 秒（この秒数のあいだ答えが良くならなければ切り上げる。0 か無しなら最後まで）,
    "machines": [{"id": 1, "finite": true, "blocks": [[開始, 終了], …]}],        # blocks=止める時間・動かさない工程がふさぐ時間
    "orders": [{"id": 1, "deadline": 分, "priority": 1〜9, "ready": 分,
-               "steps": [{"id": 10, "machine": 1 か null, "run": 分, "setup": 分, "setup_same": 分 か null, "key": "組" か null,
+               "steps": [{"id": 10, "machine": 1 か null（いまの機械）, "machines": [1, 2]（使える機械。無ければ machine だけ）, "run": 分, "setup": 分, "setup_same": 分 か null, "key": "組" か null,
                           "not_before": 分, "prev": 前の計画の開始（分）か null}]}]}
 出力:
-  {"status": "optimal"|"feasible", "steps": {"10": [開始, 終了, 段取りの分]}, "stats": {…}}
+  {"status": "optimal"|"feasible", "steps": {"10": [開始, 終了, 段取りの分, 選んだ機械]}, "stats": {…}}
 """
 from ortools.sat.python import cp_model
 
@@ -50,7 +50,9 @@ def solve(data: dict) -> dict:
 
     md = cp_model.CpModel()
     v = {}           # 工程の id => (段取りの始まり, 終わり, 段取りの分の変数か定数)
-    by_machine = {}
+    by_machine = {}  # 機械 => [(工程, 始まり, 終わり, 段取り, 区間, 段取りが減らせるか, その機械を使う印 か None)]
+    chosen = {}      # 工程の id => {機械: 印}（使える機械が2台以上のとき）
+    full_of = {}     # 段取りが減らせる工程の id => (段取りの変数, 全部の分, 続きの分)
     terms = []       # 目的の式
     setup_vars = []
     for o in orders:
@@ -62,9 +64,17 @@ def solve(data: dict) -> dict:
             en = md.NewIntVar(lo, horizon, f'e{sid}')
             full = int(s['setup'])
             same = s.get('setup_same')
-            m = machines.get(s.get('machine'))
-            reducible = bool(m and m.get('finite') and s.get('key') and same is not None and int(same) < full)
+            ids = s.get('machines') or ([s['machine']] if s.get('machine') is not None else [])
+            cands = [machines[c] for c in dict.fromkeys(ids) if c in machines]
+            fin = [m for m in cands if m.get('finite')]
+            multi = len(fin) > 1 and len(fin) == len(cands)      # 使える機械が2台以上（外注先が混ざるときは、いまの機械だけ）
+            if not multi:
+                cur = machines.get(s.get('machine'))
+                fin = [cur] if cur and cur.get('finite') else []
+            reducible = bool(fin and s.get('key') and same is not None and int(same) < full)
             su = md.NewIntVar(int(same), full, f'u{sid}') if reducible else full
+            if reducible:
+                full_of[sid] = (su, full, int(same))
             size = su + int(s['run'])
             iv = md.NewIntervalVar(st, size, en, f'i{sid}')
             if prev_end is not None:
@@ -72,16 +82,25 @@ def solve(data: dict) -> dict:
             prev_end = en
             v[sid] = (st, en, su)
             setup_vars.append(su)
-            if m and m.get('finite'):
-                by_machine.setdefault(m['id'], []).append((s, st, en, su, iv, reducible))
-            # 前の計画から動かさない
+            if multi:
+                chosen[sid] = {}
+                for m in fin:
+                    lit = md.NewBoolVar(f'p{sid}_{m["id"]}')
+                    by_machine.setdefault(m['id'], []).append((s, st, en, su, md.NewOptionalIntervalVar(st, size, en, lit, f'i{sid}_{m["id"]}'), reducible, lit))
+                    chosen[sid][m['id']] = lit
+                    md.AddHint(lit, 1 if m['id'] == s.get('machine') else 0)
+                md.AddExactlyOne(chosen[sid].values())
+            elif fin:
+                by_machine.setdefault(fin[0]['id'], []).append((s, st, en, su, iv, reducible, None))
+            # 前の計画から動かさない（時刻が変わる・機械が変わる、のどちらも「動いた」）
             if mode == 'keep' and s.get('prev') is not None:
                 p = max(lo, int(s['prev']))
                 d = md.NewIntVar(0, horizon, f'd{sid}')
                 md.AddAbsEquality(d, st - p)
                 mv = md.NewBoolVar(f'm{sid}')
                 md.Add(d == 0).OnlyEnforceIf(mv.Not())
-                md.Add(d >= 1).OnlyEnforceIf(mv)
+                if multi and s.get('machine') in chosen[sid]:
+                    md.AddImplication(chosen[sid][s['machine']].Not(), mv)
                 terms.append(W_SHIFT * d)
                 terms.append(W_MOVED * mv)
             md.AddHint(st, max(lo, int(s['prev'])) if s.get('prev') is not None else lo)
@@ -92,6 +111,8 @@ def solve(data: dict) -> dict:
         terms.append(w * late)
         terms.append(W_END * prev_end)
 
+    same_in = {sid: [] for sid in full_of}   # その工程の直前が同じ組、という並びの印（どの機械でも）
+    no_circuit = set()
     for mid, rows in by_machine.items():
         ivs = [r[4] for r in rows]
         for k, (a, b) in enumerate(machines[mid].get('blocks', [])):
@@ -99,18 +120,20 @@ def solve(data: dict) -> dict:
             if b > a:
                 ivs.append(md.NewIntervalVar(a, b - a, b, f'b{mid}_{k}'))
         md.AddNoOverlap(ivs)
-        red = [r for r in rows if r[5]]
-        if not red:
+        if not any(r[5] for r in rows):
             continue
         if len(rows) > MAX_CIRCUIT:
-            for r in red:
-                md.Add(r[3] == int(r[0]['setup']))
+            no_circuit.update(r[0]['id'] for r in rows if r[5])
             continue
-        # 並び順（0 は、はじめと終わりを表す点）。i の次が j で、段取りの組が同じなら、j の段取りが短くなる
+        # 並び順（0 は、はじめと終わりを表す点）。i の次が j で、段取りの組が同じなら、j の段取りが短くなる。
+        # この機械を使わない工程は、自分から自分への矢印で、並びから外す
         n = len(rows)
         arcs = []
-        same_in = {j: [] for j in range(n)}
+        if all(r[6] is not None for r in rows):
+            arcs.append((0, 0, md.NewBoolVar(f'a{mid}_none')))   # この機械に1件も来ない
         for i in range(n):
+            if rows[i][6] is not None:
+                arcs.append((i + 1, i + 1, rows[i][6].Not()))
             arcs.append((0, i + 1, md.NewBoolVar(f'a{mid}_0_{i}')))
             arcs.append((i + 1, 0, md.NewBoolVar(f'a{mid}_{i}_0')))
             for j in range(n):
@@ -120,12 +143,13 @@ def solve(data: dict) -> dict:
                 arcs.append((i + 1, j + 1, lit))
                 md.Add(rows[j][1] >= rows[i][2]).OnlyEnforceIf(lit)   # j の段取りは、i が終わってから
                 if rows[j][5] and rows[i][0].get('key') == rows[j][0].get('key'):
-                    same_in[j].append(lit)
+                    same_in[rows[j][0]['id']].append(lit)
         md.AddCircuit(arcs)
-        for j in range(n):
-            if rows[j][5]:
-                full, same = int(rows[j][0]['setup']), int(rows[j][0]['setup_same'])
-                md.Add(rows[j][3] == full - (full - same) * sum(same_in[j]))
+    for sid, (su, full, same) in full_of.items():
+        if sid in no_circuit:
+            md.Add(su == full)
+        else:
+            md.Add(su == full - (full - same) * sum(same_in[sid]))
 
     terms += [W_SETUP * u for u in setup_vars if not isinstance(u, int)]
     md.Minimize(sum(terms))
@@ -133,7 +157,32 @@ def solve(data: dict) -> dict:
     sv.parameters.max_time_in_seconds = limit
     sv.parameters.num_search_workers = int(data.get('workers') or 8)
     sv.parameters.random_seed = 1
-    st = sv.Solve(md)
+    # 答えが良くならなくなったら切り上げる（"quiet" 秒のあいだ良くならなければ止める。手直しのあとを待たせない）
+    quiet = float(data.get('quiet') or 0)
+    if quiet > 0:
+        import threading, time
+
+        class Watch(cp_model.CpSolverSolutionCallback):
+            def __init__(self):
+                super().__init__()
+                self.last = None
+
+            def on_solution_callback(self):
+                self.last = time.time()
+
+        cb = Watch()
+        done = threading.Event()
+
+        def guard():
+            while not done.wait(0.2):
+                if cb.last is not None and time.time() - cb.last > quiet:
+                    sv.StopSearch()
+                    return
+        threading.Thread(target=guard, daemon=True).start()
+        st = sv.Solve(md, cb)
+        done.set()
+    else:
+        st = sv.Solve(md)
     if st not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         raise RuntimeError('計画が作れませんでした（' + sv.StatusName(st) + '）')
     out = {}
@@ -142,8 +191,11 @@ def solve(data: dict) -> dict:
         for s in o['steps']:
             a, b, u = v[s['id']]
             uu = u if isinstance(u, int) else int(sv.Value(u))
-            out[str(s['id'])] = [int(sv.Value(a)), int(sv.Value(b)), uu]
-            m = machines.get(s.get('machine'))
+            mid = s.get('machine')
+            if s['id'] in chosen:
+                mid = next(k for k, lit in chosen[s['id']].items() if sv.Value(lit))
+            out[str(s['id'])] = [int(sv.Value(a)), int(sv.Value(b)), uu, mid]
+            m = machines.get(mid)
             if m and m.get('finite'):   # 外注先の「段取り」の欄は戻るまでの時間なので、合計に入れない
                 setup_total += uu
                 setup_full += int(s['setup'])

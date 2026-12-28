@@ -8,6 +8,12 @@ from playwright.sync_api import sync_playwright
 BASE = sys.argv[1].rstrip('/'); PW = sys.argv[2]
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'outputs', 'screens'); os.makedirs(OUT, exist_ok=True)
 res = []
+import json as _json, pathlib as _pl
+_HOL = {h['date'] for h in _json.loads((_pl.Path(__file__).resolve().parent.parent / 'app/database/data/demo_holidays.json').read_text())}
+def workday(d):
+    # 見本の工場の稼働日（平日で、休みの日でない）
+    return d.weekday() < 5 and d.strftime('%Y-%m-%d') not in _HOL
+
 def ok(name, cond, note=''):
     res.append(bool(cond)); print(('OK  ' if cond else 'NG  ') + name + (('  ' + str(note)) if note else ''))
 def login(b, lid, w=1400, h=950):
@@ -39,12 +45,12 @@ with sync_playwright() as p:
     d = datetime.datetime.now()
     while True:
         d += datetime.timedelta(days=1)
-        if d.weekday() < 5: break
+        if workday(d): break
     ins = pg.locator('.fi-modal input[type="datetime-local"]')
     e = d; k = 0   # 稼働日で3日止める（frePPLe は期限の直前に置くので、あした1日だけ止めても動く工程が無いことがある）
     while k < 2:
         e += datetime.timedelta(days=1)
-        if e.weekday() < 5: k += 1
+        if workday(e): k += 1
     ins.nth(0).fill(d.strftime('%Y-%m-%dT08:00')); ins.nth(1).fill(e.strftime('%Y-%m-%dT17:00'))
     pg.locator('.fi-modal input[type="text"]').last.fill('点検（試験）')
     pg.locator('.fi-modal button[type=submit]').first.click(); pg.wait_for_timeout(1500)
@@ -102,6 +108,54 @@ with sync_playwright() as p:
         ok('マスタ ' + path, go(pg, path) == 200 and word in pg.inner_text('body'))
     ok('看板とラベルの印刷', go(pg, '/labels/order/9') == 200 and pg.locator('svg').count() >= 8, pg.locator('svg').count()); shot(pg, '10_labels')
     ok('棚番のラベル', go(pg, '/labels/racks') == 200 and pg.locator('svg').count() == 18, pg.locator('svg').count())
+    # 手直し: 印刷機 1号の「まだ」の帯をつかんで、印刷機 2号の行へ落とす（代わりに使える機械）→ 確定になって、まわりが組み直る
+    go(pg, '/admin/plan-board')
+    rows = pg.locator('[data-row]'); bars = rows.nth(0).locator('[data-drag]')
+    if bars.count():
+        bar = bars.last; sid = bar.get_attribute('data-drag'); bb = bar.bounding_box(); rb = rows.nth(1).bounding_box()
+        pg.mouse.move(bb['x'] + 6, bb['y'] + 10); pg.mouse.down(); pg.mouse.move(bb['x'] + 40, bb['y'] + 30, steps=4); pg.mouse.move(bb['x'] + 46, rb['y'] + 25, steps=6); pg.mouse.up()
+        try: pg.wait_for_function("() => document.body.innerText.includes('理由: 手で動かした')", timeout=120000)
+        except Exception: pass
+        pg.wait_for_timeout(1500); body = pg.inner_text('body')
+        ok('手直し: 帯をつかんで別の機械へ動かすと、確定になる', '置いて確定にしました' in body and rows.nth(1).locator('[data-drag="%s"]' % sid).count() == 1 and '確定を外す' in body, re.findall(r'理由: [^\n]*', body)[:1])
+        ok('手直し: 機械が変わったことが記録に出る', re.search(r'印刷機 1号 →\s*印刷機 2号', body) is not None); shot(pg, '15_drag')
+        # 欄から: 同じ工程を、次の稼働日の 13:00 へ
+        import datetime
+        d = datetime.datetime.now()
+        while True:
+            d += datetime.timedelta(days=1)
+            if workday(d): break
+        pg.locator('[data-move-at]').fill(d.strftime('%Y-%m-%dT13:00')); pg.click('button:has-text("ここに置いて組み直す")')
+        try: pg.wait_for_function("() => document.body.innerText.includes('%d/%d 13:00 へ')" % (d.month, d.day), timeout=120000)
+        except Exception: pass
+        pg.wait_for_timeout(1500); body = pg.inner_text('body')
+        ok('手直し: 欄から時刻を決めて動かせる', '計画 %d/%d 13:00' % (d.month, d.day) in body, re.findall(r'計画 [^\n]*', body)[:1])
+        # いまより前へは動かせない
+        pg.locator('[data-move-at]').fill((datetime.datetime.now() - datetime.timedelta(days=3)).strftime('%Y-%m-%dT09:00')); pg.click('button:has-text("ここに置いて組み直す")'); pg.wait_for_timeout(2500)
+        ok('手直し: いまより前へは動かせない', 'いまより前には動かせません' in pg.inner_text('body'))
+        pg.click('button:has-text("確定を外す")'); pg.wait_for_timeout(1200)
+    else:
+        ok('手直し: 印刷機 1号に動かせる帯がある', False)
+    # 休みの日: 次の稼働日を会社の休みにして組み直すと、その日が横軸から消え、その日に工程が置かれない
+    import datetime
+    d = datetime.datetime.now()
+    while True:
+        d += datetime.timedelta(days=1)
+        if workday(d): break
+    head = '%d/%d（' % (d.month, d.day)
+    had = head in pg.inner_text('body')
+    ok('休みの日: 一覧に祝日がある', go(pg, '/admin/holidays') == 200 and '元日' in pg.inner_text('body'))
+    go(pg, '/admin/holidays/create'); pg.locator('input[type="date"]').first.fill(d.strftime('%Y-%m-%d')); pg.locator('input[type="text"]').last.fill('臨時の休み（試験）')
+    pg.get_by_role('button', name='作成', exact=True).click(); pg.wait_for_timeout(2000)
+    go(pg, '/admin/plan-board')
+    pg.click('button:has-text("組み直す")'); pg.wait_for_timeout(900)
+    pg.locator('.fi-modal input[type="text"]').last.fill('臨時の休み（試験）')
+    pg.locator('.fi-modal button[type=submit]').first.click(); pg.wait_for_function("() => document.body.innerText.includes('理由: 臨時の休み（試験）')", timeout=240000); pg.wait_for_timeout(1500)
+    body = pg.inner_text('body'); tail = body[body.find('理由: 臨時の休み（試験）'):]
+    m = re.search(r'動いた\s*(\d+)\s*件', body)
+    ok('休みの日: 休みにした日が計画の横軸から消える', had and head not in body, head)
+    ok('休みの日: 休みにした日に工程が置かれない', m and int(m.group(1)) > 0 and ('%d/%d 0' % (d.month, d.day)) not in tail.split('このままだと')[0].replace('〜', ' ').split('前')[-1] if m else False, m.group(0) if m else '')
+    shot(pg, '16_holiday')
     pg.close()
 
     # 現場（スマホの幅）: 担当で入る

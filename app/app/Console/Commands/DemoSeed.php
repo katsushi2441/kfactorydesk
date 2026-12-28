@@ -37,7 +37,7 @@ class DemoSeed extends Command
 
     protected $description = '架空の工場「くらげ紙器」の見本を入れる';
 
-    private const TABLES = ['material_plans', 'material_arrivals', 'order_materials', 'routing_materials', 'materials', 'plan_changes', 'plan_runs', 'package_moves', 'packages', 'racks', 'order_steps', 'orders', 'routing_steps', 'routings',
+    private const TABLES = ['holidays', 'material_plans', 'material_arrivals', 'order_materials', 'routing_materials', 'materials', 'plan_changes', 'plan_runs', 'package_moves', 'packages', 'racks', 'order_steps', 'orders', 'routing_steps', 'routings',
         'resource_stops', 'resources', 'customers', 'audit_logs', 'mcp_logs', 'users', 'employees', 'departments', 'sessions'];
 
     public function handle(Planner $planner): int
@@ -55,6 +55,11 @@ class DemoSeed extends Command
             $this->error('受注がすでにあります。見本と混ざらないように止めました（消して入れ直すなら --fresh）。');
             return self::FAILURE;
         }
+        // 休みの日（祝日・会社の休み）。先に入れて、見本の日付がこの休みをよけるようにする
+        foreach (json_decode((string) file_get_contents(database_path('data/demo_holidays.json')), true) as $h) {
+            \App\Models\Holiday::firstOrCreate(['date' => $h['date']], ['name' => $h['name'], 'kind' => 'off']);
+        }
+        WorkCalendar::forgetHolidays();
         $cal = new WorkCalendar();
         $now = now()->second(0);
         $today = $now->copy()->startOfDay();
@@ -118,7 +123,8 @@ class DemoSeed extends Command
                 RoutingMaterial::create(['routing_id' => $r->id, 'material_id' => $mats[$mc]->id, 'quantity_per' => $per]);
             }
             foreach ($steps as $i => [$sn, $rc, $setup, $per]) {
-                RoutingStep::create(['routing_id' => $r->id, 'seq' => ($i + 1) * 10, 'name' => $sn, 'resource_id' => $res[$rc]->id, 'setup_minutes' => $setup, 'seconds_per_unit' => $per]);
+                RoutingStep::create(['routing_id' => $r->id, 'seq' => ($i + 1) * 10, 'name' => $sn, 'resource_id' => $res[$rc]->id, 'setup_minutes' => $setup, 'seconds_per_unit' => $per,
+                    'resource_options' => in_array($rc, ['P1', 'P2'], true) ? [$res['P1']->id, $res['P2']->id] : null]);   // 印刷は、1号と2号のどちらでも刷れる
             }
         }
         $cus = [];
@@ -167,6 +173,7 @@ class DemoSeed extends Command
                 'due_date' => $wd($ship + 1), 'ship_date' => $shipDate, 'carrier' => $i % 3 === 0 ? '自社便' : ($i % 3 === 1 ? '路線便' : 'チャーター便'), 'boxes' => $boxes, 'priority' => $prio]);
             foreach ($types[$type] as $k => [$sn, $rc, $setup, $per]) {
                 OrderStep::create(['order_id' => $o->id, 'seq' => ($k + 1) * 10, 'name' => $sn, 'resource_id' => $res[$rc]->id, 'setup_minutes' => $setup, 'seconds_per_unit' => $per,
+                    'resource_options' => in_array($rc, ['P1', 'P2'], true) ? [$res['P1']->id, $res['P2']->id] : null,
                     'pickup_date' => $rc === 'X1' ? $wd(max(1, $ship - 2)) : null] + $group($sn, $i));
             }
             // 材料: まだ手を付けていない受注は、これから使う。進んでいる受注は、もう在庫から引いてある
