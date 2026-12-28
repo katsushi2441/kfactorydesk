@@ -40,8 +40,12 @@ class CheckPlan extends Command
                     if ($prev && $s->plan_start->lt($prev->plan_end)) {
                         $bad[] = "順番が逆: {$o->partLabel()} {$prev->name} の終わり {$prev->plan_end} より前に {$s->name} が始まる {$s->plan_start}";
                     }
-                    if (! $cal->isWorkday($s->plan_start)) {
-                        $bad[] = "休みの日に始まる: {$o->partLabel()} {$s->name} {$s->plan_start}";
+                    if (! WorkCalendar::forMachine($s->resource_id)->isWorking($s->plan_start)) {
+                        $bad[] = "機械の稼働の外に始まる: {$o->partLabel()} {$s->name} {$s->plan_start}";
+                    }
+                    $need = $s->minutes() - (int) $s->setup_minutes + (int) ($s->setup_minutes_same ?? $s->setup_minutes);   // 段取りが一番短いとき
+                    if (WorkCalendar::forMachine($s->resource_id)->between($s->plan_start, $s->plan_end) < min($need, $s->minutes()) - 1) {
+                        $bad[] = "稼働の時間が足りない: {$o->partLabel()} {$s->name} {$s->plan_start}〜{$s->plan_end}（要る ".min($need, $s->minutes()).' 分）';
                     }
                 }
                 $iv = [$s->plan_start->getTimestamp(), $s->plan_end->getTimestamp(), $o->partLabel().' '.$s->name, $s->status === 'todo'];

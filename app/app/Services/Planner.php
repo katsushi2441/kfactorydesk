@@ -153,7 +153,8 @@ class Planner
      */
     public function move(OrderStep $s, int $machineId, Carbon $start, ?User $by = null): PlanRun
     {
-        $cal = new WorkCalendar();
+        $cal = WorkCalendar::forMachine($machineId);          // 動かす先の機械の稼働
+        $from = WorkCalendar::forMachine($s->resource_id);    // いまの機械の稼働
         if ($s->status !== 'todo') {
             throw new \DomainException('着手した工程・終わった工程は動かせません。');
         }
@@ -173,7 +174,7 @@ class Planner
             }
         }
         $old = $s->only(['plan_start', 'plan_end', 'resource_id', 'locked']);
-        $end = $cal->add($start, max(1, $cal->between($s->plan_start, $s->plan_end)));
+        $end = $cal->add($start, max(1, $from->between($s->plan_start, $s->plan_end)));   // かかる時間（稼働の分）はそのまま、動かす先の機械の稼働で数え直す
         $names = Machine::whereIn('id', [$s->resource_id, $machineId])->pluck('name', 'id');
         // 動かせないもの（機械を止める時間・確定や着手の工程）に重なる位置は、組み直す前に断る
         if (Machine::where('id', $machineId)->value('kind') !== 'outside') {

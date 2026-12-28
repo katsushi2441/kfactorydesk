@@ -14,7 +14,7 @@ use Illuminate\Support\Collection;
  * 内蔵の計画のエンジン（前詰め・有限能力）。frePPLe を入れなくても、これだけで組み直せる。
  *  - 受注を、優先度 → 期限（出荷予定日か納期）→ 受注番号 の順に取り上げる
  *  - 工程は順番どおり。前の工程が終わってから、機械が空く一番早い時刻に置く
- *  - 機械は同時に1件。止める時間（故障・点検）には置かない。稼働の時間の外には置かない
+ *  - 機械は同時に1件。止める時間（故障・点検）には置かない。その機械の稼働の時間（稼働の型）の外には置かない
  *  - 着手・完了・確定の工程は動かさず、その時間は機械をふさぐ
  *  - 人・金型は、同時に使える数を超えて重ねない
  *  - ロットに分けた受注は、ロットごとに1件として扱う（期限はロットの出荷予定日）
@@ -45,7 +45,7 @@ class BuiltinEngine
                 }
                 $from = ($s->actual_start ?? $s->plan_start ?? $now)->getTimestamp();
                 $to = $s->status === 'started'
-                    ? max($now->getTimestamp(), ($s->plan_end ?? $cal->add($s->actual_start ?? $now, $s->minutes()))->getTimestamp())
+                    ? max($now->getTimestamp(), ($s->plan_end ?? WorkCalendar::forMachine($s->resource_id)->add($s->actual_start ?? $now, $s->minutes()))->getTimestamp())
                     : ($s->plan_end?->getTimestamp() ?? $from);
                 if ($to > $from) {
                     $busy[$s->resource_id][] = [$from, $to];
@@ -68,7 +68,7 @@ class BuiltinEngine
                 }
                 if ($s->isFixed()) {
                     $end = $s->status === 'started'
-                        ? $this->later($now, $s->plan_end ?? $cal->add($s->actual_start ?? $now, $s->minutes()))
+                        ? $this->later($now, $s->plan_end ?? WorkCalendar::forMachine($s->resource_id)->add($s->actual_start ?? $now, $s->minutes()))
                         : ($s->plan_end ?? $ready);
                     $ready = $this->later($ready, $end);
                     continue;
@@ -80,14 +80,14 @@ class BuiltinEngine
                         $sides[] = [$sbusy[$sid] ?? [], max(1, (int) $cap[$sid])];
                     }
                 }
-                [$st, $en] = $this->fit($cal, $busy[$s->resource_id] ?? [], $sides, $ready, $s->minutes(), $isOut);
+                [$st, $en] = $this->fit(WorkCalendar::forMachine($s->resource_id), $busy[$s->resource_id] ?? [], $sides, $ready, $s->minutes(), $isOut);   // 機械ごとの稼働の時間で置く
                 $use = $s->resource_id;
                 // 使える機械が2台以上あれば、一番早く終わる機械にする（同じなら、いまの機械のまま）
                 foreach ($isOut ? [] : array_slice($s->candidates(), 1) as $rid) {
                     if ($outside->has($rid) || ! $active->has($rid)) {
                         continue;
                     }
-                    [$st2, $en2] = $this->fit($cal, $busy[$rid] ?? [], $sides, $ready, $s->minutes(), false);
+                    [$st2, $en2] = $this->fit(WorkCalendar::forMachine($rid), $busy[$rid] ?? [], $sides, $ready, $s->minutes(), false);
                     if ($en2->lt($en)) {
                         [$st, $en, $use] = [$st2, $en2, $rid];
                     }

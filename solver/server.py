@@ -43,6 +43,10 @@ class H(BaseHTTPRequestHandler):
             return self._send(422, {'error': str(e)})
         except RuntimeError as e:
             return self._send(409, {'error': str(e)})
+        except Exception as e:   # 思わぬ誤りでも、返事をせずに切らない（本体が理由を記録に残せるように）
+            import traceback
+            traceback.print_exc()
+            return self._send(500, {'error': '%s: %s' % (type(e).__name__, e)})
         self._send(200, out)
 
     def log_message(self, fmt, *a):

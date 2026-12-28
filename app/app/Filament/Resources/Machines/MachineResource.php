@@ -55,6 +55,8 @@ class MachineResource extends Resource
             TextInput::make('name')->label('名前')->required()->maxLength(100),
             Select::make('kind')->label('種類')->options(\App\Models\Machine::KINDS)->default('machine')->required()
                 ->helperText('外注先は、同時に何件でも出せるものとして計画します。'),
+            Select::make('work_pattern_id')->label('稼働の型')->options(fn () => \App\Models\WorkPattern::orderBy('name')->pluck('name', 'id'))
+                ->placeholder('工場の決まった稼働（'.config('kfactorydesk.work_start').'〜'.config('kfactorydesk.work_end').'）')->helperText('交替勤務などで、この機械だけ稼働の時間が違うとき'),
             TextInput::make('sort')->label('並び順')->numeric()->default(0),
             Toggle::make('active')->label('使う')->default(true)->inline(false),
             Textarea::make('note')->label('備考')->rows(2)->columnSpanFull(),
@@ -67,6 +69,7 @@ class MachineResource extends Resource
             TextColumn::make('code')->label('記号')->badge(),
             TextColumn::make('name')->label('名前')->weight('bold'),
             TextColumn::make('kind')->label('種類')->formatStateUsing(fn ($state) => \App\Models\Machine::KINDS[$state] ?? $state),
+            TextColumn::make('workPattern.name')->label('稼働の型')->placeholder('工場の決まった稼働'),
             IconColumn::make('active')->label('使う')->boolean(),
         ])->defaultSort('sort')->recordActions([EditAction::make()]);
     }

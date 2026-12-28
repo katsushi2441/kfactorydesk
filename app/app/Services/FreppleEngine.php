@@ -105,7 +105,7 @@ class FreppleEngine
             $this->reused = true;
             return [];
         }
-        $static = md5(json_encode([$cal->startMin(), $cal->endMin(), $cal->days(), $res->map(fn ($r) => [$r->id, $r->code, $r->name, $r->kind])->all(),
+        $static = md5(json_encode([$cal->shifts(), $res->map(fn ($r) => [$r->id, $r->code, $r->name, $r->kind])->all(),
             $mats->map(fn (Material $m) => [$m->id, $m->code, $m->name, $m->supplier, $m->lead_days, $m->order_min, $m->order_multiple])->values()->all(), WorkCalendar::holidays()]));
         $st = $forceFull ? null : Cache::get(self::STATE);
         if ($st && ($st['static'] !== $static || count($st['cals']) > 200 || $this->marker() !== $st['marker'])) {
@@ -113,27 +113,35 @@ class FreppleEngine
         }
         $this->full = $st === null;
 
-        $days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-        $week = [];
-        foreach ($days as $i => $d) {
-            $week[$d] = in_array($i, $cal->days(), true);
-        }
+        $dayNames = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
         $hm = fn (int $m) => sprintf('%02d:%02d:00', intdiv($m, 60), $m % 60);
-        $bucket = fn (string $c) => ['calendar' => $c, 'value' => 1, 'priority' => 10, 'starttime' => $hm($cal->startMin()), 'endtime' => $hm($cal->endMin() - 1).''] + $week;
-        // 休みの日・臨時の出勤日（今日から半年先まで）。稼働（calendar）ごとに入れる
+        // 休みの日・臨時の出勤日（今日から半年先まで）
         $special = [];
         foreach (WorkCalendar::holidays() as $date => $kind) {
             if ($date >= $now->toDateString() && $date <= $now->copy()->addDays(183)->toDateString()) {
-                $next = Carbon::parse($date)->addDay()->toDateString();
-                $special[] = $kind === 'off'
-                    ? ['value' => 0, 'priority' => 2, 'startdate' => $date.'T00:00:00', 'enddate' => $next.'T00:00:00']
-                    : ['value' => 1, 'priority' => 3, 'startdate' => $date.'T00:00:00', 'enddate' => $next.'T00:00:00', 'starttime' => $hm($cal->startMin()), 'endtime' => $hm($cal->endMin() - 1)];
+                $special[] = [$date, Carbon::parse($date)->addDay()->toDateString(), $kind];
             }
         }
-        $buckets = function (string $c) use ($bucket, $special) {
-            $this->post('calendarbucket', $bucket($c));
-            foreach ($special as $b) {
-                $this->post('calendarbucket', ['calendar' => $c] + $b);
+        // 稼働（calendar）の中身: 交替ごとに、曜日と時刻。夜勤（次の日まで）は、その日の分と、次の日の朝の分に分けて入れる
+        $buckets = function (string $c, WorkCalendar $wc) use ($dayNames, $hm, $special) {
+            $first = $wc->shifts()[0];
+            $prio = 10;   // 同じ稼働の中で、優先度が同じ行は2つ入らない（frePPLe 10.0 で実測）ので、1つずつ変える
+            foreach ($wc->shifts() as $sh) {
+                $parts = [[$sh['days'], $sh['start'], min(1440, $sh['end'])]];
+                if ($sh['end'] > 1440) {
+                    $parts[] = [array_map(fn ($d) => ($d + 1) % 7, $sh['days']), 0, $sh['end'] - 1440];
+                }
+                foreach ($parts as [$ds, $from, $to]) {
+                    $week = [];
+                    foreach ($dayNames as $i => $d) {
+                        $week[$d] = in_array($i, $ds, true);
+                    }
+                    $this->post('calendarbucket', ['calendar' => $c, 'value' => 1, 'priority' => $prio++, 'starttime' => $hm($from), 'endtime' => $hm($to - 1)] + $week);
+                }
+            }
+            foreach ($special as [$date, $next, $kind]) {
+                $this->post('calendarbucket', ['calendar' => $c, 'startdate' => $date.'T00:00:00', 'enddate' => $next.'T00:00:00'] + ($kind === 'off' ? ['value' => 0, 'priority' => 2]
+                    : ['value' => 1, 'priority' => 3, 'starttime' => $hm($first['start']), 'endtime' => $hm(min(1440, $first['end']) - 1)]));
             }
         };
         $matByName = [];
@@ -148,7 +156,7 @@ class FreppleEngine
             $this->param('plan.webservice', 'false');   // 計画を frePPLe の中に常駐させない（使わない。計画のタスクが 17 秒 → 11 秒・実測）
             $this->param('kfactorydesk.sync', $st['marker']);
             $this->put('calendar', [['name' => self::CAL, 'defaultvalue' => 0]]);
-            $buckets(self::CAL);
+            $buckets(self::CAL, $cal);
             $this->put('location', [['name' => self::LOC, 'available' => self::CAL]]);
             $this->put('customer', [['name' => 'customer']]);
             // 機械。外注先は能力を数えない
@@ -192,7 +200,7 @@ class FreppleEngine
                     $ready = $this->later($ready, $s->actual_end ?? $s->plan_end);
                 } elseif ($s->isFixed()) {
                     $from = $s->actual_start ?? $s->plan_start ?? $now;
-                    $to = $s->status === 'started' ? $this->later($now, $s->plan_end ?? $cal->add($from, $s->minutes())) : ($s->plan_end ?? $from);
+                    $to = $s->status === 'started' ? $this->later($now, $s->plan_end ?? WorkCalendar::forMachine($s->resource_id)->add($from, $s->minutes())) : ($s->plan_end ?? $from);
                     if ($s->resource_id && $to->gt($from)) {
                         $blocked[$s->resource_id][] = [$from, $to];
                     }
@@ -215,13 +223,15 @@ class FreppleEngine
                 continue;
             }
             $bl = $this->materialsOnly ? [] : array_map(fn ($b) => [$b[0]->format('Y-m-d\TH:i:s'), $b[1]->format('Y-m-d\TH:i:s')], $blocked[$r->id] ?? []);
-            $want = $bl ? 'wt-'.$r->id.'-'.substr(md5(json_encode($bl)), 0, 10) : self::CAL;
+            // 稼働の型が付いた機械と、ふさぐ時間がある機械は、自分の稼働（calendar）を持つ
+            $own = $r->work_pattern_id ? WorkCalendar::forMachine($r->id) : null;
+            $want = $bl || $own ? 'wt-'.$r->id.'-'.substr(md5(json_encode([$bl, $own?->shifts()])), 0, 10) : self::CAL;
             if (($st['rescal'][$r->id] ?? self::CAL) === $want) {
                 continue;
             }
             if ($want !== self::CAL && ! in_array($want, $st['cals'], true)) {
                 $this->put('calendar', [['name' => $want, 'defaultvalue' => 0]]);
-                $buckets($want);
+                $buckets($want, $own ?? $cal);
                 foreach ($bl as [$f, $t]) {
                     $this->post('calendarbucket', ['calendar' => $want, 'value' => 0, 'priority' => 1, 'startdate' => $f, 'enddate' => $t]);
                 }
@@ -269,7 +279,7 @@ class FreppleEngine
                 $notBefore = $this->later($i === 0 ? $fence[$o->id] : $now, $after[$s->id] ?? null);
                 if (! $this->materialsOnly && $notBefore->gt($now)) {
                     // fence は稼働の時間で数えられる（暦の時間で渡すと、その分だけ遅くなる。frePPLe 10.0 で実測）
-                    $op['fence'] = $this->dur($cal->between($now, $notBefore) * 60);
+                    $op['fence'] = $this->dur(WorkCalendar::forMachine($s->resource_id)->between($now, $notBefore) * 60);
                 }
                 $ops[] = $op;
                 if ($s->resource_id && isset($resById[$s->resource_id])) {
@@ -327,7 +337,10 @@ class FreppleEngine
         foreach ($this->get('/api/input/workorder/?format=json') as $w) {
             $id = $bySeq[$w['operation'] ?? ''] ?? null;
             if ($id && ! empty($w['startdate']) && ! empty($w['enddate'])) {
-                $out[$id] = [Carbon::parse($w['startdate'], $now->getTimezone()), Carbon::parse($w['enddate'], $now->getTimezone())];
+                // 秒の端数は分にそろえる（始まりは切り捨て、終わりは切り上げ）。端数が残ると、次の工程と数十秒重なって見える
+                $ws = Carbon::parse($w['startdate'], $now->getTimezone())->second(0);
+                $we = Carbon::parse($w['enddate'], $now->getTimezone());
+                $out[$id] = [$ws, $we->second > 0 ? $we->addMinute()->second(0) : $we];
             }
         }
         if (! $out) {
@@ -508,7 +521,7 @@ class FreppleEngine
     }
 
     /** frePPLe のタスク（空にする・計画を走らせる）を投げて、終わるまで待つ */
-    private function task(string $path): void
+    private function task(string $path, int $try = 0): void
     {
         $r = $this->http()->post($this->url.$path);
         $id = $r->json('taskid');
@@ -522,6 +535,12 @@ class FreppleEngine
             $s = $this->http()->get($this->url.'/execute/api/status/?id='.$id)->json((string) $id) ?? [];
             $st = (string) ($s['status'] ?? '');
             if ($st === 'Done') {
+                return;
+            }
+            if ($st === 'Failed' && $try < 2 && str_contains((string) ($s['message'] ?? ''), 'Invalid task identifier')) {
+                // frePPLe の受付が、前のタスクの片付けと重なったときに出る（2026-12-29 実測。少し待って出し直すと通る）
+                sleep(3);
+                $this->task($path, $try + 1);
                 return;
             }
             if ($st === 'Failed' || $st === 'Canceled') {

@@ -26,6 +26,7 @@
         <span><i style="display:inline-block;width:14px;height:10px;border:2px solid #0f766e;border-radius:3px"></i> 確定（動かさない）</span>
         <span><i style="display:inline-block;width:14px;height:10px;border-bottom:3px solid #f59e0b"></i> 直近の組み直しで動いた</span>
         <span><i style="display:inline-block;width:14px;height:10px;background:repeating-linear-gradient(45deg,#cbd5e1,#cbd5e1 3px,#f1f5f9 3px,#f1f5f9 6px)"></i> 機械を止める時間</span>
+        <span><i style="display:inline-block;width:14px;height:10px;background:#e2e8f0"></i> その機械が動いていない時間</span>
     </div>
 
     @if ($canPlan)
@@ -72,8 +73,11 @@
             </div>
             @foreach ($rows as $row)
                 <div style="display:flex;border-bottom:1px solid #eef2f7">
-                    <div style="width:150px;flex:none;padding:10px;font-size:13.5px"><b>{{ $row['machine']->name }}</b><div style="font-size:11.5px;color:#94a3b8">{{ $row['machine']->code }}@if($row['machine']->kind === 'outside')・外注@endif</div></div>
+                    <div style="width:150px;flex:none;padding:10px;font-size:13.5px"><b>{{ $row['machine']->name }}</b><div style="font-size:11.5px;color:#94a3b8">{{ $row['machine']->code }}@if($row['machine']->kind === 'outside')・外注@endif@if (! empty($row['pattern']))・{{ $row['pattern'] }}@endif</div></div>
                     <div @if ($row['machine']->kind === 'side') data-side-row="{{ $row['machine']->id }}" @else data-row="{{ $row['machine']->id }}" @endif style="flex:1;{{ $row['machine']->kind === 'side' ? 'background-color:#fffbeb;' : '' }}position:relative;height:54px;background-image:linear-gradient(to right,#e2e8f0 1px,transparent 1px);background-size:{{ 100 / $n }}% 100%">
+                        @foreach ($row['off'] ?? [] as $x)
+                            <div title="この機械が動いていない時間" style="position:absolute;top:0;bottom:0;left:{{ $x['left'] }}%;width:{{ $x['width'] }}%;background:#e2e8f0;opacity:.75"></div>
+                        @endforeach
                         @foreach ($row['stops'] as $st)
                             <div title="{{ $st['tip'] }}" style="position:absolute;top:0;bottom:0;left:{{ $st['left'] }}%;width:{{ $st['width'] }}%;background:repeating-linear-gradient(45deg,#cbd5e1,#cbd5e1 4px,#f1f5f9 4px,#f1f5f9 8px);opacity:.85">
                                 @if ($canPlan)<button type="button" wire:click="removeStop({{ $st['id'] }})" wire:confirm="この止める時間を消しますか" title="消す" style="position:absolute;top:1px;right:2px;font-size:11px;color:#475569;background:#fff;border-radius:4px;padding:0 4px">×</button>@endif

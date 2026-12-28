@@ -46,4 +46,25 @@ a, b = r['steps']['1'], r['steps']['2']; assert sorted([a[0], b[0]]) == [0, 50]
 # 10. 機械のふさがる時間どうしが重なっていても組める（確定の工程が、止める時間をまたぐとき）
 r = solve({'mode': 'keep', 'machines': [{'id': 1, 'finite': True, 'blocks': [[0, 100], [50, 200], [150, 180]]}], 'orders': [{'id': 1, 'deadline': 5000, 'priority': 5, 'ready': 0, 'steps': [step(1, 1, 50, 10)]}], 'time_limit': 5})
 print(10, r['steps']); assert r['steps']['1'][0] == 200
+# 11. 稼働の時間: 0〜100 と 500〜600 だけ動く機械に 150分の工程 → 0 に始めて、夜をまたいで 550 に終わる
+C = {'0': [[0, 100], [500, 600], [1000, 2000]]}
+r = solve({'mode': 'pack', 'calendars': C, 'default_cal': '0', 'machines': [{'id': 1, 'finite': True, 'cal': '0', 'blocks': []}], 'orders': [{'id': 1, 'deadline': 5000, 'priority': 5, 'ready': 0, 'steps': [step(1, 1, 140, 10)]}], 'time_limit': 5})
+print(11, r['steps']); assert r['steps']['1'][:2] == [0, 550]
+# 12. 稼働が違う2台: 機械1（昼だけ）で 120分 → 機械2（ずっと稼働）で 50分。機械1は夜をまたぎ、機械2は夜のうちに続けられる
+C = {'d': [[0, 100], [500, 1000]], 'n': [[0, 1000]]}
+M = [{'id': 1, 'finite': True, 'cal': 'd', 'blocks': []}, {'id': 2, 'finite': True, 'cal': 'n', 'blocks': []}]
+r = solve({'mode': 'pack', 'calendars': C, 'default_cal': 'd', 'machines': M, 'orders': [{'id': 1, 'deadline': 5000, 'priority': 5, 'ready': 0, 'steps': [step(1, 1, 110, 10), step(2, 2, 40, 10)]},
+    {'id': 2, 'deadline': 5000, 'priority': 5, 'ready': 100, 'steps': [step(3, 2, 200, 10)]}], 'time_limit': 5})
+print(12, r['steps']); assert r['steps']['1'][:2] == [0, 520] and r['steps']['3'][:2] == [100, 310] and r['steps']['2'][:2] == [520, 570]
+# 13. 稼働の外に用意ができた工程は、次の稼働の頭から（100 に用意 → 500 に始まる）
+r = solve({'mode': 'pack', 'calendars': C, 'default_cal': 'd', 'machines': M, 'orders': [{'id': 1, 'deadline': 5000, 'priority': 5, 'ready': 100, 'steps': [step(1, 1, 40, 10)]}], 'time_limit': 5})
+print(13, r['steps']); assert r['steps']['1'][:2] == [500, 550]
+# 14. 代わりの機械: 昼だけの機械1だと期限（200）に遅れる 150分の工程 → 夜も動く機械2を選ぶ
+o = step(1, 1, 140, 10); o['machines'] = [1, 2]
+r = solve({'mode': 'keep', 'calendars': C, 'default_cal': 'd', 'machines': M, 'orders': [{'id': 1, 'deadline': 200, 'priority': 5, 'ready': 0, 'steps': [o]}], 'time_limit': 5})
+print(14, r['steps']); assert r['steps']['1'] == [0, 150, 10, 2]
+# 15. 止める時間（機械1の 520〜560）は、稼働の軸に直してよける（稼働の外の 200〜300 は関係ない）
+M[0]['blocks'] = [[520, 560], [200, 300]]
+r = solve({'mode': 'pack', 'calendars': C, 'default_cal': 'd', 'machines': M, 'orders': [{'id': 1, 'deadline': 5000, 'priority': 5, 'ready': 0, 'steps': [step(1, 1, 100, 10)]}, {'id': 2, 'deadline': 5000, 'priority': 5, 'ready': 0, 'steps': [step(2, 1, 20, 10)]}], 'time_limit': 5})
+print(15, r['steps']); a, b = r['steps']['1'], r['steps']['2']; assert b[:2] == [0, 30] and a[:2] == [560, 670]   # 110分の工程は、止める時間をまたげないので、そのあとへ
 print('ok')

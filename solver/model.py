@@ -1,6 +1,7 @@
 """計画の組み直しを OR-Tools（CP-SAT・Apache 2.0）で解く（2026-12-28）。
 
-時間は「稼働の分」（いまからの、稼働している時間だけを数えた分）。夜や休みは本体が外してから渡すので、ここでは1本の続いた時間として扱う。
+時刻は「いまからの分」（夜も休みも数える）。稼働している時間の一覧（calendars）を機械ごとに受け取り、工程は稼働の時間の中にだけ置く。
+工程は、稼働の切れ目（夜・休み・交替の間）をまたいでよい（止まって、次の稼働から続く）。稼働の時間は、機械ごとに違ってよい（交替勤務・夜勤）。
 
 ねらい（重みで足し合わせる）:
   1. 期限に遅れる分を小さく（いちばん重い）
@@ -10,7 +11,8 @@
 
 入力:
   {"mode": "keep"|"pack", "time_limit": 秒, "quiet": 秒（この秒数のあいだ答えが良くならなければ切り上げる。0 か無しなら最後まで）,
-   "machines": [{"id": 1, "finite": true, "blocks": [[開始, 終了], …]}],        # blocks=止める時間・動かさない工程がふさぐ時間
+   "calendars": {"0": [[始まり, 終わり], …]}, "default_cal": "0",              # 稼働している時間の一覧（時刻は、いまからの分。夜も休みも数える）
+   "machines": [{"id": 1, "finite": true, "cal": "0", "blocks": [[開始, 終了], …]}],   # cal=その機械の稼働。blocks=止める時間・動かさない工程がふさぐ時間
    "tools": [{"id": 1, "capacity": 同時に使える数, "blocks": [[開始, 終了]]}],   # 人・金型。工程の "tools": [1] で使う
    "orders": [{"id": 1, "deadline": 分, "priority": 1〜9, "ready": 分,
                "steps": [{"id": 10, "machine": 1 か null（いまの機械）, "machines": [1, 2]（使える機械。無ければ machine だけ）, "run": 分, "setup": 分, "setup_same": 分 か null, "key": "組" か null,
@@ -28,6 +30,45 @@ W_END = 1            # 受注の終わり1分（前へ寄せる）
 MAX_CIRCUIT = 120    # 1台にこれより多い工程があるときは、段取りの並べかえをしない（時間がかかりすぎる）
 
 
+class Cal:
+    """稼働の時間の一覧（いまからの分）。稼働の分だけを数えた軸（0〜total）と、時刻との対応"""
+
+    def __init__(self, segs):
+        self.g = sorted((int(a), int(b)) for a, b in segs if int(b) > int(a))
+        if not self.g:
+            raise ValueError('稼働の時間がありません')
+        self.L = [0]
+        for a, b in self.g:
+            self.L.append(self.L[-1] + b - a)
+        self.off = [a - L for (a, _), L in zip(self.g, self.L)]
+        self.total = self.L[-1]
+        self.end = self.g[-1][1]
+
+    def local(self, t):
+        """時刻 t までの、稼働の分"""
+        return sum(max(0, min(b, t) - a) for a, b in self.g)
+
+    def to_global(self, md, x, is_end, name):
+        """軸の上の位置 x を、時刻にする。始まりは「その稼働の中か、次の稼働の頭」、終わりは「その稼働の中か、ちょうど終わり」"""
+        k = len(self.g)
+        if k == 1:
+            return x + self.off[0]
+        idx = md.NewIntVar(0, k - 1, f'k{name}')
+        lo = md.NewIntVar(0, self.total, f'kl{name}')
+        hi = md.NewIntVar(0, self.total, f'kh{name}')
+        off = md.NewIntVar(min(self.off), max(self.off), f'ko{name}')
+        md.AddElement(idx, self.L[:-1], lo)
+        md.AddElement(idx, self.L[1:], hi)
+        md.AddElement(idx, self.off, off)
+        if is_end:
+            md.Add(x > lo)
+            md.Add(x <= hi)
+        else:
+            md.Add(x >= lo)
+            md.Add(x < hi)
+        return x + off
+
+
 def solve(data: dict) -> dict:
     mode = 'pack' if data.get('mode') == 'pack' else 'keep'
     limit = max(1.0, min(60.0, float(data.get('time_limit') or 15)))
@@ -39,21 +80,32 @@ def solve(data: dict) -> dict:
     if len(steps) > 5000:
         raise ValueError('工程が多すぎます（5000件まで）')
 
-    horizon = 60
-    for o in orders:
-        horizon = max(horizon, int(o.get('ready') or 0), int(o.get('deadline') or 0))
-        for s in o['steps']:
-            horizon = max(horizon, int(s.get('not_before') or 0), int(s.get('prev') or 0))
-    for m in machines.values():
-        for a, b in m.get('blocks', []):
-            horizon = max(horizon, int(b))
-    horizon += sum(int(s['run']) + int(s['setup']) for _, s in steps) + 60
+    # 稼働の時間: 時刻は「いまからの分」（夜も休みも数える）。機械ごとに、稼働している時間の一覧 [[始まり, 終わり], …] を持つ。
+    # 機械ごとに「稼働の分だけを数えた軸」を作り、工程はその軸の上で切れ目なく置く（夜や休みは、軸の上では詰まっている）。
+    # 工場全体の時刻とは、稼働の一覧で対応づける。こうすると、稼働の時間が機械ごとに違っても、工程が夜や休みをまたげる
+    raw = data.get('calendars') or {}
+    if isinstance(raw, list):   # 鍵が 0 だけだと、JSON では配列で届く
+        raw = dict(enumerate(raw))
+    cals = {str(k): Cal(v) for k, v in raw.items()}
+    if not cals:   # 稼働の一覧が無いとき（試験・古い呼び出し）: ずっと稼働
+        span = 60
+        for o in orders:
+            span = max(span, int(o.get('ready') or 0), int(o.get('deadline') or 0))
+            for s in o['steps']:
+                span = max(span, int(s.get('not_before') or 0), int(s.get('prev') or 0))
+        for m in machines.values():
+            for a, b in m.get('blocks', []):
+                span = max(span, int(b))
+        cals = {'0': Cal([[0, span + sum(int(s['run']) + int(s['setup']) for _, s in steps) + 60]])}
+    default_cal = str(data.get('default_cal') if data.get('default_cal') is not None else next(iter(cals)))
+    cal_of = lambda m: cals.get(str(m.get('cal')), cals[default_cal]) if m else cals[default_cal]
+    horizon = max(c.end for c in cals.values())
 
     md = cp_model.CpModel()
-    v = {}           # 工程の id => (段取りの始まり, 終わり, 段取りの分の変数か定数)
+    v = {}           # 工程の id => (始まり, 終わり, 段取りの分の変数か定数)。始まり・終わりは工場全体の時刻
     tools = {t['id']: t for t in data.get('tools') or []}
-    by_tool = {}     # 人・金型 => その工程の区間
-    by_machine = {}  # 機械 => [(工程, 始まり, 終わり, 段取り, 区間, 段取りが減らせるか, その機械を使う印 か None)]
+    by_tool = {}     # 人・金型 => その工程の区間（工場全体の時刻）
+    by_machine = {}  # 機械 => [(工程, 始まり, 終わり, 段取り, 区間, 段取りが減らせるか, その機械を使う印 か None)]。始まり・終わり・区間は、その機械の軸
     chosen = {}      # 工程の id => {機械: 印}（使える機械が2台以上のとき）
     full_of = {}     # 段取りが減らせる工程の id => (段取りの変数, 全部の分, 続きの分)
     terms = []       # 目的の式
@@ -62,7 +114,7 @@ def solve(data: dict) -> dict:
         prev_end = None
         for i, s in enumerate(o['steps']):
             sid = s['id']
-            lo = max(int(s.get('not_before') or 0), int(o.get('ready') or 0) if i == 0 else 0)
+            lo = min(horizon, max(int(s.get('not_before') or 0), int(o.get('ready') or 0) if i == 0 else 0))
             st = md.NewIntVar(lo, horizon, f's{sid}')
             en = md.NewIntVar(lo, horizon, f'e{sid}')
             full = int(s['setup'])
@@ -71,18 +123,20 @@ def solve(data: dict) -> dict:
             cands = [machines[c] for c in dict.fromkeys(ids) if c in machines]
             fin = [m for m in cands if m.get('finite')]
             multi = len(fin) > 1 and len(fin) == len(cands)      # 使える機械が2台以上（外注先が混ざるときは、いまの機械だけ）
+            cur = machines.get(s.get('machine'))
             if not multi:
-                cur = machines.get(s.get('machine'))
                 fin = [cur] if cur and cur.get('finite') else []
             reducible = bool(fin and s.get('key') and same is not None and int(same) < full)
             su = md.NewIntVar(int(same), full, f'u{sid}') if reducible else full
             if reducible:
                 full_of[sid] = (su, full, int(same))
             size = su + int(s['run'])
-            iv = md.NewIntervalVar(st, size, en, f'i{sid}')
-            for t in s.get('tools') or []:
-                if t in tools:
-                    by_tool.setdefault(t, []).append(iv)
+            if s.get('tools'):
+                gsize = md.NewIntVar(0, horizon, f'g{sid}')
+                giv = md.NewIntervalVar(st, gsize, en, f'i{sid}')
+                for t in s['tools']:
+                    if t in tools:
+                        by_tool.setdefault(t, []).append(giv)
             if prev_end is not None:
                 md.Add(st >= prev_end)
             prev_end = en
@@ -91,13 +145,29 @@ def solve(data: dict) -> dict:
             if multi:
                 chosen[sid] = {}
                 for m in fin:
+                    c = cal_of(m)
                     lit = md.NewBoolVar(f'p{sid}_{m["id"]}')
-                    by_machine.setdefault(m['id'], []).append((s, st, en, su, md.NewOptionalIntervalVar(st, size, en, lit, f'i{sid}_{m["id"]}'), reducible, lit))
+                    ls = md.NewIntVar(0, c.total, f'ls{sid}_{m["id"]}')
+                    le = md.NewIntVar(0, c.total, f'le{sid}_{m["id"]}')
+                    liv = md.NewOptionalIntervalVar(ls, size, le, lit, f'li{sid}_{m["id"]}')
+                    md.Add(le == ls + size)   # 使わない機械でも、軸の上の位置は決めておく（下の対応づけが、印に関係なく成り立つように）
+                    md.Add(st == c.to_global(md, ls, False, f'{sid}_{m["id"]}s')).OnlyEnforceIf(lit)
+                    md.Add(en == c.to_global(md, le, True, f'{sid}_{m["id"]}e')).OnlyEnforceIf(lit)
+                    by_machine.setdefault(m['id'], []).append((s, ls, le, su, liv, reducible, lit))
                     chosen[sid][m['id']] = lit
                     md.AddHint(lit, 1 if m['id'] == s.get('machine') else 0)
                 md.AddExactlyOne(chosen[sid].values())
-            elif fin:
-                by_machine.setdefault(fin[0]['id'], []).append((s, st, en, su, iv, reducible, None))
+            else:
+                c = cal_of(cur)
+                ls = md.NewIntVar(0, c.total, f'ls{sid}')
+                le = md.NewIntVar(0, c.total, f'le{sid}')
+                liv = md.NewIntervalVar(ls, size, le, f'li{sid}')
+                md.Add(st == c.to_global(md, ls, False, f'{sid}s'))
+                md.Add(en == c.to_global(md, le, True, f'{sid}e'))
+                if s.get('prev') is not None:
+                    md.AddHint(ls, c.local(max(lo, int(s['prev']))))
+                if fin:
+                    by_machine.setdefault(fin[0]['id'], []).append((s, ls, le, su, liv, reducible, None))
             # 前の計画から動かさない（時刻が変わる・機械が変わる、のどちらも「動いた」）
             if mode == 'keep' and s.get('prev') is not None:
                 p = max(lo, int(s['prev']))
@@ -139,7 +209,10 @@ def solve(data: dict) -> dict:
         ivs = [r[4] for r in rows]
         # ふさがっている時間どうしが重なることがある（確定の工程が、止める時間をまたぐ など）。まとめてから入れる
         merged = []
-        for a, b in sorted((int(a), int(b)) for a, b in machines[mid].get('blocks', []) if int(b) > int(a)):
+        c = cal_of(machines[mid])
+        for a, b in sorted((c.local(int(a)), c.local(int(b))) for a, b in machines[mid].get('blocks', []) if int(b) > int(a)):
+            if b <= a:
+                continue   # 稼働の外だけをふさぐ時間は、関係ない
             if merged and a <= merged[-1][1]:
                 merged[-1][1] = max(merged[-1][1], b)
             else:

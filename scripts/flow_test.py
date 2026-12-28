@@ -188,6 +188,26 @@ with sync_playwright() as p:
     except Exception: pass
     pg.wait_for_timeout(2500); go(pg, '/admin/orders/15/edit')
     ok('分納: ロットをやめると、1つの流れに戻る', pg.locator('input[id*="steps"][id$="name"]').count() == n0 and 'ロット（分納）' not in pg.inner_text('body'))
+    # 稼働の型（交替勤務）: 印刷機 1号は2交替（22:00 まで）。計画ボードの横軸が 22:00 までになり、ほかの機械の夕方は灰色になる
+    ok('稼働の型: マスタに並ぶ', go(pg, '/admin/work-patterns') == 200 and '2交替（日勤・夕勤）' in pg.inner_text('body') and '夜勤' in pg.inner_text('body'))
+    go(pg, '/admin/plan-board'); body = pg.inner_text('body')
+    offs = pg.evaluate("""() => [...document.querySelectorAll('[data-row]')].map(r => r.querySelectorAll('div[title="この機械が動いていない時間"]').length)""")
+    ok('稼働の型: 横軸が一番遅い終わりまでになり、動いていない時間が機械ごとに灰色になる', '08:00〜22:00' in body and offs[0] == 0 and offs[2] > 0, offs)
+    # 打抜機に「3交替（夜勤あり）」を付けて組み直す → 横軸が 24時間になり、計画ができる。そのあと元に戻す
+    def pattern(label, reason):
+        go(pg, '/admin/machines/3/edit')
+        sel = pg.locator('select').filter(has=pg.locator('option', has_text='3交替（夜勤あり）')).first
+        sel.select_option(label=label) if label else sel.select_option(index=0)
+        pg.get_by_role('button', name='保存', exact=True).click(); pg.wait_for_timeout(1800)
+        go(pg, '/admin/plan-board'); pg.click('button:has-text("組み直す")'); pg.wait_for_timeout(900)
+        pg.locator('.fi-modal input[type="text"]').last.fill(reason)
+        pg.locator('.fi-modal button[type=submit]').first.click(); pg.wait_for_function("() => document.body.innerText.includes('理由: %s')" % reason, timeout=240000); pg.wait_for_timeout(1500)
+        return pg.inner_text('body')
+    body = pattern('3交替（夜勤あり）', '打抜機を3交替に（試験）')
+    night = pg.evaluate("""() => [...document.querySelectorAll('[data-row]')][2].querySelectorAll('div[title="この機械が動いていない時間"]').length""")
+    ok('稼働の型: 夜勤ありの型を機械に付けて組み直せる（横軸が 24時間になる）', '00:00〜24:00' in body and '打抜機を3交替に（試験）' in body and '組めません' not in body, night); shot(pg, '20_shift')
+    body = pattern(None, '打抜機を元の稼働に（試験）')
+    ok('稼働の型: 外すと、工場の決まった稼働に戻る', '08:00〜22:00' in body)
     pg.close()
 
     # 現場（スマホの幅）: 担当で入る

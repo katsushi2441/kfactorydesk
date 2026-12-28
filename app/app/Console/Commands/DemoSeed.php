@@ -37,7 +37,7 @@ class DemoSeed extends Command
 
     protected $description = '架空の工場「くらげ紙器」の見本を入れる';
 
-    private const TABLES = ['order_lots', 'side_resources', 'holidays', 'material_plans', 'material_arrivals', 'order_materials', 'routing_materials', 'materials', 'plan_changes', 'plan_runs', 'package_moves', 'packages', 'racks', 'order_steps', 'orders', 'routing_steps', 'routings',
+    private const TABLES = ['work_patterns', 'order_lots', 'side_resources', 'holidays', 'material_plans', 'material_arrivals', 'order_materials', 'routing_materials', 'materials', 'plan_changes', 'plan_runs', 'package_moves', 'packages', 'racks', 'order_steps', 'orders', 'routing_steps', 'routings',
         'resource_stops', 'resources', 'customers', 'audit_logs', 'mcp_logs', 'users', 'employees', 'departments', 'sessions'];
 
     public function handle(Planner $planner): int
@@ -102,6 +102,12 @@ class DemoSeed extends Command
         foreach ([['P1', '印刷機 1号', 'machine'], ['P2', '印刷機 2号', 'machine'], ['D1', '打抜機', 'machine'], ['G1', '貼り機', 'machine'], ['K1', '検品・梱包', 'machine'], ['X1', '箔押し（外注）', 'outside']] as $i => [$c, $n, $k]) {
             $res[$c] = Machine::create(['code' => $c, 'name' => $n, 'kind' => $k, 'sort' => $i + 1]);
         }
+        // 稼働の型: 印刷機 1号は2交替（日勤のあと、夕勤が 22:00 まで動かす）。ほかの機械は工場の決まった稼働。3交替は、型だけ入れてある
+        $two = \App\Models\WorkPattern::create(['name' => '2交替（日勤・夕勤）', 'shifts' => [['name' => '日勤', 'start' => '08:00', 'end' => '17:00', 'days' => [1, 2, 3, 4, 5]], ['name' => '夕勤', 'start' => '17:00', 'end' => '22:00', 'days' => [1, 2, 3, 4, 5]]]]);
+        \App\Models\WorkPattern::create(['name' => '3交替（夜勤あり）', 'shifts' => [['name' => '日勤', 'start' => '08:00', 'end' => '16:00', 'days' => [1, 2, 3, 4, 5]], ['name' => '夕勤', 'start' => '16:00', 'end' => '00:00', 'days' => [1, 2, 3, 4, 5]],
+            ['name' => '夜勤', 'start' => '00:00', 'end' => '08:00', 'days' => [2, 3, 4, 5, 6]]], 'note' => '月曜の朝から土曜の朝まで続けて動かす']);
+        $res['P1']->update(['work_pattern_id' => $two->id]);
+        \App\Services\WorkCalendar::forget();
         // 人・金型: 打抜機と貼り機は同じ1人が見る（2台を同時には動かせない）。検品は2人の班。特色のローラーは1組だけ（印刷機 1号・2号で同時に特色は刷れない）
         $side = [];
         foreach ([['H1', '打抜・貼りの担当', 'person', 1], ['H2', '検品の班', 'person', 2], ['T1', '特色のローラー', 'die', 1]] as $i => [$c, $n, $k, $capa]) {

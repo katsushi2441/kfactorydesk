@@ -79,33 +79,45 @@ class PlanBoard extends Page
     public string $moveAt = '';      // 手直しの欄: 動かす先の時刻
     public ?int $moveMachine = null; // 手直しの欄: 動かす先の機械
 
-    /** 稼働日だけを横に並べた日（ガントの横軸） */
-    private function dayList(): array
+    /**
+     * ガントの横軸: 稼働日だけを横に並べ、1日は「どれかの機械が動いている時間」の端から端まで。
+     * 稼働の型が機械ごとに違うときは、一番早い始まりから一番遅い終わりまでを取る（動いていない時間は、行ごとに灰色にする）。
+     *
+     * @return array{0: Carbon[], 1: int, 2: int, 3: array<int, WorkCalendar>} [日の一覧, 始まり（分）, 終わり（分）, 機械の id => 稼働]
+     */
+    private function axis(): array
     {
-        $cal = new WorkCalendar();
+        $cals = [0 => new WorkCalendar()];
+        foreach (Machine::where('active', true)->get() as $m) {
+            $cals[$m->id] = $m->work_pattern_id ? WorkCalendar::forMachine($m->id) : $cals[0];
+        }
+        $start = min(array_map(fn ($c) => $c->startMin(), $cals));
+        $end = max(array_map(fn ($c) => $c->endMin(), $cals));
         $out = [];
         $d = Carbon::parse($this->from)->startOfDay();
         for ($i = 0; $i < 60 && count($out) < $this->days; $i++, $d = $d->copy()->addDay()) {
-            if ($cal->isWorkday($d)) {
-                $out[] = $d->copy();
+            foreach ($cals as $c) {
+                if ($c->isWorkday($d)) {
+                    $out[] = $d->copy();
+                    break;
+                }
             }
         }
-        return $out;
+        return [$out, $start, $end, $cals];
     }
 
     /** ガントの帯を、つかんで落とした（$pct は、落とした行の左端からの位置 0〜100） */
     public function moveStep(int $id, int $machineId, float $pct): void
     {
-        $cal = new WorkCalendar();
-        $days = $this->dayList();
+        [$days, $from, $to] = $this->axis();
         if (! $days) {
             return;
         }
-        $span = $cal->endMin() - $cal->startMin();
+        $span = $to - $from;
         $x = max(0, min(99.999, $pct)) / 100 * count($days);
         $i = (int) floor($x);
         $min = (int) (round(($x - $i) * $span / 10) * 10);   // 10分きざみ
-        $this->applyMove($id, $machineId, $days[$i]->copy()->addMinutes($cal->startMin() + min($min, $span - 10)));
+        $this->applyMove($id, $machineId, $days[$i]->copy()->addMinutes($from + min($min, $span - 10)));
     }
 
     /** 手直しの欄から動かす */
@@ -210,23 +222,15 @@ class PlanBoard extends Page
 
     protected function getViewData(): array
     {
-        $cal = new WorkCalendar();
-        $span = $cal->endMin() - $cal->startMin();
-        // 横に並べる稼働日
-        $dayList = [];
-        $d = Carbon::parse($this->from)->startOfDay();
-        for ($i = 0; $i < 60 && count($dayList) < $this->days; $i++, $d = $d->copy()->addDay()) {
-            if ($cal->isWorkday($d)) {
-                $dayList[] = $d->copy();
-            }
-        }
+        [$dayList, $axisStart, $axisEnd, $cals] = $this->axis();
+        $span = $axisEnd - $axisStart;
         $index = [];
         foreach ($dayList as $i => $x) {
             $index[$x->toDateString()] = $i;
         }
         $total = max(1, count($dayList) * $span);
         // 時刻 → 横の位置（0〜100）。稼働の外は、直前の稼働の終わり（か次の始まり）に寄せる
-        $pos = function (Carbon $t) use ($index, $cal, $span, $total, $dayList): float {
+        $pos = function (Carbon $t) use ($index, $axisStart, $span, $total, $dayList): float {
             $first = $dayList[0] ?? null;
             if (! $first || $t->lt($first)) {
                 return 0.0;
@@ -236,7 +240,7 @@ class PlanBoard extends Page
                 $next = collect($dayList)->first(fn ($x) => $x->gt($t));
                 return $next ? $index[$next->toDateString()] * $span / $total * 100 : 100.0;
             }
-            $m = min($span, max(0, $t->hour * 60 + $t->minute - $cal->startMin()));
+            $m = min($span, max(0, $t->hour * 60 + $t->minute - $axisStart));
             return ($index[$key] * $span + $m) / $total * 100;
         };
         $winStart = $dayList ? $dayList[0]->copy() : now();
@@ -267,7 +271,19 @@ class PlanBoard extends Page
                 $l = $pos($st->from_at);
                 $stops[] = ['id' => $st->id, 'left' => round($l, 3), 'width' => round(max(0.25, $pos($st->to_at) - $l), 3), 'tip' => '止める: '.$st->from_at->format('n/j H:i').'〜'.$st->to_at->format('n/j H:i').($st->reason ? '（'.$st->reason.'）' : '')];
             }
-            $rows[] = ['machine' => $m, 'bars' => $bars, 'stops' => $stops];
+            // その機械が動いていない時間（横軸の中で）。稼働が機械ごとに違うときに、灰色にする
+            $off = [];
+            foreach ($dayList as $i => $day) {
+                $at = $axisStart;
+                foreach (array_merge($cals[$m->id]->windows($day), [[$axisEnd, $axisEnd]]) as [$a, $b]) {
+                    $a = max($axisStart, min($axisEnd, $a));
+                    if ($a > $at) {
+                        $off[] = ['left' => round(($i * $span + $at - $axisStart) / $total * 100, 3), 'width' => round(($a - $at) / $total * 100, 3)];
+                    }
+                    $at = max($at, min($axisEnd, $b));
+                }
+            }
+            $rows[] = ['machine' => $m, 'bars' => $bars, 'stops' => $stops, 'off' => $off, 'pattern' => $m->work_pattern_id ? $m->workPattern?->name : null];
         }
         // 人・金型の行（いつ、どの工程が使うか。見るだけ）
         foreach (\App\Models\SideResource::where('active', true)->orderBy('sort')->orderBy('id')->get() as $t) {
@@ -291,6 +307,6 @@ class PlanBoard extends Page
             'pickedStep' => $this->picked ? OrderStep::with(['order.customer', 'resource'])->find($this->picked) : null,
             'engine' => app(Planner::class)->engineName(), 'canPlan' => (bool) auth()->user()?->canPlan(), 'machineNames' => Machine::pluck('name', 'id'), 'sideNames' => \App\Models\SideResource::pluck('name', 'id'),
             'moveMachines' => $this->picked && ($ps = OrderStep::find($this->picked)) ? Machine::whereIn('id', $ps->candidates())->orderBy('sort')->pluck('name', 'id') : collect(),
-            'hours' => sprintf('%s〜%s', config('kfactorydesk.work_start'), config('kfactorydesk.work_end'))];
+            'hours' => sprintf('%02d:%02d〜%02d:%02d', intdiv($axisStart, 60), $axisStart % 60, intdiv($axisEnd, 60), $axisEnd % 60)];
     }
 }

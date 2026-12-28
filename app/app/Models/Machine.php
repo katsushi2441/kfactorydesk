@@ -18,6 +18,16 @@ class Machine extends Model
 
     protected function casts(): array { return ['active' => 'boolean']; }
 
+    protected static function booted(): void
+    {
+        static::saved(fn () => \App\Services\WorkCalendar::forget());
+    }
+
+    public function workPattern(): \Illuminate\Database\Eloquent\Relations\BelongsTo { return $this->belongsTo(WorkPattern::class); }
+
+    /** この機械の稼働（稼働の型が無ければ、工場の決まった稼働） */
+    public function calendar(): \App\Services\WorkCalendar { return \App\Services\WorkCalendar::forMachine($this->id); }
+
     public function steps(): HasMany { return $this->hasMany(OrderStep::class, 'resource_id'); }
 
     public function stops(): HasMany { return $this->hasMany(ResourceStop::class, 'resource_id'); }
