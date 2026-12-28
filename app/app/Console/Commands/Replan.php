@@ -10,7 +10,7 @@ use Illuminate\Console\Command;
 /** 計画を組み直す（画面の「組み直す」と同じ）。--show で、機械ごとの計画を並べて出す */
 class Replan extends Command
 {
-    protected $signature = 'kfactorydesk:replan {--reason=コマンドから} {--mode= : OR-Tools のときの組み直し方（keep=なるべく動かさない pack=段取りを減らして並べ直す）} {--show : 組み直したあとの計画を出す} {--ping : frePPLe につながるかだけ確かめる}';
+    protected $signature = 'kfactorydesk:replan {--reason=コマンドから} {--engine= : このときだけ使うエンジン（builtin・frepple・ortools。無ければ設定のもの）} {--mode= : OR-Tools のときの組み直し方（keep=なるべく動かさない pack=段取りを減らして並べ直す）} {--show : 組み直したあとの計画を出す} {--ping : frePPLe につながるかだけ確かめる}';
 
     protected $description = '計画を組み直し、動いた工程の数を出す';
 
@@ -20,7 +20,7 @@ class Replan extends Command
             $this->info(app(FreppleEngine::class)->ping());
             return self::SUCCESS;
         }
-        $run = $planner->replan((string) $this->option('reason'), null, null, $this->option('mode'));
+        $run = $planner->replan((string) $this->option('reason'), null, null, $this->option('mode'), $this->option('engine'));
         if ($run->status !== 'done') {
             $this->error('組み直せませんでした（'.$run->engineLabel().'）: '.$run->message);
             return self::FAILURE;

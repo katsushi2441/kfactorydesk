@@ -53,13 +53,19 @@ with sync_playwright() as p:
     pg.locator('.fi-modal button[type=submit]').first.click(); pg.wait_for_function("() => document.body.innerText.includes('理由: 印刷機の点検（試験）')", timeout=180000); pg.wait_for_timeout(1500)   # frePPLe は1分ほどかかる
     body = pg.inner_text('body'); m = re.search(r'動いた (\d+) 件', body)
     ok('止めて組み直すと、動いた工程が並ぶ', m and int(m.group(1)) > 0 and '後ろへ' in body, m.group(0) if m else body[-300:]); shot(pg, '05_replanned')
-    if pg.locator('text=OR-Tools').count():   # OR-Tools のエンジンのときだけ: 段取りを減らして並べ直す
-        pg.click('button:has-text("組み直す")'); pg.wait_for_timeout(700)
-        ok('OR-Tools: 組み直し方を選べる', pg.locator('.fi-modal select').count() == 1)
-        pg.locator('.fi-modal select').first.select_option('pack'); pg.locator('.fi-modal input[type="text"]').first.fill('段取りを減らす（試験）')
+    # 「組み直す」の窓でエンジンを選ぶ（つながるエンジンが2つ以上あるときだけ出る）。OR-Tools があれば、段取りを減らして並べ直す
+    pg.click('button:has-text("組み直す")'); pg.wait_for_timeout(900)
+    eng = pg.locator('.fi-modal select:has(option[value="builtin"])')
+    if eng.count() and pg.locator('.fi-modal select option[value="ortools"]').count():
+        names = [t.strip() for t in eng.first.locator('option').all_inner_texts()]; ok('組み直す: エンジンを選べる', '内蔵' in names and 'OR-Tools' in names, names)
+        eng.first.select_option('ortools'); pg.wait_for_timeout(1200)
+        md = pg.locator('.fi-modal select:has(option[value="pack"])'); ok('OR-Tools を選ぶと、組み直し方が出る', md.count() == 1)
+        md.first.select_option('pack'); pg.locator('.fi-modal input[type="text"]').first.fill('段取りを減らす（試験）')
         pg.locator('.fi-modal button[type=submit]').first.click(); pg.wait_for_function("() => document.body.innerText.includes('理由: 段取りを減らす（試験）')", timeout=180000); pg.wait_for_timeout(1500)
         body = pg.inner_text('body'); m = re.search(r'段取りの合計 [\d,]+ 分（同じ組を続けて [\d,]+ 分 減った）', body)
-        ok('OR-Tools: 段取りを減らして並べ直すと、減った分が出る', m and '段取りを減らして並べ直す' in body, m.group(0) if m else ''); shot(pg, '05b_packed')
+        ok('OR-Tools: 段取りを減らして並べ直すと、減った分が出る', m and '（OR-Tools・' in body and '段取りを減らして並べ直す' in body, m.group(0) if m else ''); shot(pg, '05b_packed')
+    else:
+        pg.keyboard.press('Escape'); pg.wait_for_timeout(700)
     # 確定
     pg.locator('tr[wire\\:click^="pick("]').first.click(); pg.wait_for_timeout(900)
     lk = pg.locator('button:has-text("確定にする")'); ok('動いた工程を選ぶと、確定のボタンが出る', lk.count() == 1)

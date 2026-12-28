@@ -103,7 +103,7 @@ class OrtoolsEngine
 
     public function ping(): string
     {
-        $r = Http::timeout(10)->get(config('kfactorydesk.ortools.url').'/health');
+        $r = Http::timeout(4)->get(config('kfactorydesk.ortools.url').'/health');
         if (! $r->successful()) {
             throw new RuntimeException('OR-Tools のソルバーにつながりません（HTTP '.$r->status().'）。');
         }

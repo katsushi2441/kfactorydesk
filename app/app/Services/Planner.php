@@ -27,10 +27,35 @@ class Planner
         return in_array($e, ['frepple', 'ortools'], true) ? $e : 'builtin';
     }
 
-    public function replan(?string $reason = null, ?User $by = null, ?Carbon $now = null, ?string $mode = null): PlanRun
+    /**
+     * いま選べるエンジン（内蔵はいつも。frePPLe と OR-Tools は、場所が設定してあって、つながるときだけ）。
+     * つながるかは 30 秒おぼえておく（窓を開くたびに待たせない）。
+     *
+     * @return array<string, string> エンジン => 表示名
+     */
+    public function engines(): array
+    {
+        return \Illuminate\Support\Facades\Cache::remember('kfactorydesk.engines', 30, function () {
+            $out = ['builtin' => PlanRun::ENGINES['builtin']];
+            foreach (['ortools' => OrtoolsEngine::class, 'frepple' => FreppleEngine::class] as $k => $cls) {
+                if ((string) config("kfactorydesk.{$k}.url") === '') {
+                    continue;
+                }
+                try {
+                    app($cls)->ping();
+                    $out[$k] = PlanRun::ENGINES[$k];
+                } catch (\Throwable) {
+                    // つながらないエンジンは選ばせない
+                }
+            }
+            return $out;
+        });
+    }
+
+    public function replan(?string $reason = null, ?User $by = null, ?Carbon $now = null, ?string $mode = null, ?string $engine = null): PlanRun
     {
         $now = ($now ?? now())->copy()->second(0);
-        $engine = $this->engineName();
+        $engine = in_array($engine, ['builtin', 'frepple', 'ortools'], true) ? $engine : $this->engineName();
         $orders = Order::with(['steps.resource', 'steps.order', 'materials'])->whereIn('status', ['open', 'making'])->get();
         $before = [];
         foreach ($orders as $o) {

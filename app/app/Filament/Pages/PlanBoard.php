@@ -100,13 +100,17 @@ class PlanBoard extends Page
                 ->modalHeading('計画を組み直しますか')
                 ->modalDescription('着手・完了・確定の工程は動かしません。動いた工程は、前と後の時刻で下に並びます。')
                 ->schema([
+                    Select::make('engine')->label('計画のエンジン')->options(fn () => app(Planner::class)->engines())->selectablePlaceholder(false)->live()
+                        ->default(fn () => array_key_exists(app(Planner::class)->engineName(), app(Planner::class)->engines()) ? app(Planner::class)->engineName() : 'builtin')
+                        ->visible(fn () => count(app(Planner::class)->engines()) > 1)
+                        ->helperText('内蔵＝前から詰める（一瞬）。OR-Tools＝なるべく動かさない・段取りを減らす（15秒まで）。frePPLe＝材料が入る日に合わせ、期限から逆算して置く（1分ほど）。'),
                     Select::make('mode')->label('組み直し方')->options(\App\Models\PlanRun::MODES)->default('keep')->selectablePlaceholder(false)
-                        ->visible(fn () => app(Planner::class)->engineName() === 'ortools')
+                        ->visible(fn ($get) => ($get('engine') ?: app(Planner::class)->engineName()) === 'ortools')
                         ->helperText('「なるべく動かさない」は、当たる所だけを動かします。「段取りを減らして並べ直す」は、同じ段取りの組を続けるように全体を並べ直します。どちらも、期限に遅れないことを先にします。'),
                     TextInput::make('reason')->label('理由（記録に残ります）')->placeholder('例: 納期の変更・飛び込みの受注・機械の故障')->maxLength(200),
                 ])
                 ->action(function (array $data) {
-                    $r = app(Planner::class)->replan(($data['reason'] ?? '') ?: null, auth()->user(), null, $data['mode'] ?? null);
+                    $r = app(Planner::class)->replan(($data['reason'] ?? '') ?: null, auth()->user(), null, $data['mode'] ?? null, $data['engine'] ?? null);
                     $this->run = $r->status === 'done' ? $r->id : $this->run;
                     $this->picked = null;
                     $r->status === 'done'

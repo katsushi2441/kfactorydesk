@@ -27,7 +27,7 @@
         <button type="button" wire:click="shift(7)" style="<?php echo e($btn); ?>">次の週 →</button>
         <input type="date" wire:model.live="from" style="<?php echo e($btn); ?>">
         <input type="text" wire:model.live.debounce.500ms="order" placeholder="受注番号で目立たせる" style="<?php echo e($btn); ?>;width:190px">
-        <span style="margin-left:auto;font-size:13px;color:#64748b">稼働 <?php echo e($hours); ?>・計画のエンジン: <b><?php echo e(\App\Models\PlanRun::ENGINES[$engine]); ?></b></span>
+        <span style="margin-left:auto;font-size:13px;color:#64748b">稼働 <?php echo e($hours); ?>・いつもの計画のエンジン: <b><?php echo e(\App\Models\PlanRun::ENGINES[$engine]); ?></b></span>
     </div>
     <div style="display:flex;flex-wrap:wrap;gap:12px;font-size:12.5px;color:#475569">
         <span><i style="display:inline-block;width:14px;height:10px;background:#99f6e4;border-radius:3px"></i> まだ</span>

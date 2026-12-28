@@ -219,7 +219,7 @@ class FreppleEngine
     /** つながるかを確かめる（設定の画面・コマンドから） */
     public function ping(): string
     {
-        $r = $this->http()->get($this->url.'/api/common/parameter/?format=json');
+        $r = $this->http()->timeout(4)->get($this->url.'/api/common/parameter/?format=json');
         if (! $r->successful()) {
             throw new RuntimeException('frePPLe につながりません（HTTP '.$r->status().'）。');
         }
