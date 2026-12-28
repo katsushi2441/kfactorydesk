@@ -11,4 +11,6 @@ class Routing extends Model
     protected $guarded = [];
 
     public function steps(): HasMany { return $this->hasMany(RoutingStep::class)->orderBy('seq'); }
+
+    public function materials(): HasMany { return $this->hasMany(RoutingMaterial::class); }
 }

@@ -69,4 +69,18 @@ class WorkCalendar
         }
         return $t;
     }
+
+    /** 2つの時刻のあいだの、稼働の時間（分） */
+    public function between(Carbon $from, Carbon $to): int
+    {
+        $t = $this->align($from);
+        $sum = 0;
+        for ($i = 0; $i < 2000 && $t->lt($to); $i++) {
+            $dayEnd = $t->copy()->startOfDay()->addMinutes($this->end);
+            $stop = $to->lt($dayEnd) ? $to : $dayEnd;
+            $sum += max(0, (int) floor(($stop->getTimestamp() - $t->getTimestamp()) / 60));
+            $t = $this->align($dayEnd);
+        }
+        return $sum;
+    }
 }

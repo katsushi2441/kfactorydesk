@@ -10,6 +10,10 @@ use App\Models\OrderStep;
 use App\Models\Package;
 use App\Models\Rack;
 use App\Models\Machine;
+use App\Models\Material;
+use App\Models\MaterialArrival;
+use App\Models\OrderMaterial;
+use App\Models\RoutingMaterial;
 use App\Models\Routing;
 use App\Models\RoutingStep;
 use App\Models\User;
@@ -33,7 +37,7 @@ class DemoSeed extends Command
 
     protected $description = '架空の工場「くらげ紙器」の見本を入れる';
 
-    private const TABLES = ['plan_changes', 'plan_runs', 'package_moves', 'packages', 'racks', 'order_steps', 'orders', 'routing_steps', 'routings',
+    private const TABLES = ['material_plans', 'material_arrivals', 'order_materials', 'routing_materials', 'materials', 'plan_changes', 'plan_runs', 'package_moves', 'packages', 'racks', 'order_steps', 'orders', 'routing_steps', 'routings',
         'resource_stops', 'resources', 'customers', 'audit_logs', 'mcp_logs', 'users', 'employees', 'departments', 'sessions'];
 
     public function handle(Planner $planner): int
@@ -99,8 +103,20 @@ class DemoSeed extends Command
             '化粧箱（箔押し）' => [['印刷', 'P2', 60, 0.6], ['箔押し', 'X1', 1080, 0], ['打抜', 'D1', 40, 0.4], ['貼り', 'G1', 30, 0.5], ['検品・梱包', 'K1', 10, 0.3]],
             '台紙' => [['印刷', 'P2', 45, 0.4], ['打抜', 'D1', 30, 0.3], ['検品・梱包', 'K1', 10, 0.2]],
         ];
+        // 材料: [コード, 名前, 単位, 在庫, 仕入先, 入るまでの日数, 発注の最小, 発注の単位]
+        $mats = [];
+        foreach ([['M001', 'コートボール 350g（L判）', '枚', 40000, 'みさき紙販売', 3, 5000, 1000], ['M002', 'コートボール 310g（L判）', '枚', 30000, 'みさき紙販売', 3, 5000, 1000],
+            ['M003', '貼り用の糊', 'kg', 180, 'いりえ化成', 2, 20, 20]] as [$c, $n, $u, $oh, $sup, $lead, $min, $mul]) {
+            $mats[$c] = Material::create(['code' => $c, 'name' => $n, 'unit' => $u, 'on_hand' => $oh, 'supplier' => $sup, 'lead_days' => $lead, 'order_min' => $min, 'order_multiple' => $mul]);
+        }
+        // 工程の型で使う材料（製品1個あたり。ロスの分を見込む）
+        $typeMats = ['化粧箱' => [['M001', 1.03], ['M003', 0.002]], '化粧箱（箔押し）' => [['M001', 1.03], ['M003', 0.002]], '台紙' => [['M002', 1.02]]];
+        MaterialArrival::create(['material_id' => $mats['M001']->id, 'quantity' => 20000, 'due_date' => $wd(2), 'note' => '定期の発注分']);
         foreach ($types as $name => $steps) {
             $r = Routing::create(['name' => $name]);
+            foreach ($typeMats[$name] as [$mc, $per]) {
+                RoutingMaterial::create(['routing_id' => $r->id, 'material_id' => $mats[$mc]->id, 'quantity_per' => $per]);
+            }
             foreach ($steps as $i => [$sn, $rc, $setup, $per]) {
                 RoutingStep::create(['routing_id' => $r->id, 'seq' => ($i + 1) * 10, 'name' => $sn, 'resource_id' => $res[$rc]->id, 'setup_minutes' => $setup, 'seconds_per_unit' => $per]);
             }
@@ -147,6 +163,10 @@ class DemoSeed extends Command
                 OrderStep::create(['order_id' => $o->id, 'seq' => ($k + 1) * 10, 'name' => $sn, 'resource_id' => $res[$rc]->id, 'setup_minutes' => $setup, 'seconds_per_unit' => $per,
                     'pickup_date' => $rc === 'X1' ? $wd(max(1, $ship - 2)) : null]);
             }
+            // 材料: まだ手を付けていない受注は、これから使う。進んでいる受注は、もう在庫から引いてある
+            foreach ($typeMats[$type] as [$mc, $per]) {
+                OrderMaterial::create(['order_id' => $o->id, 'material_id' => $mats[$mc]->id, 'quantity' => ceil($per * $qty * 100) / 100, 'issued_at' => $prog === 0 ? null : $wd(-8)]);
+            }
             $orders[] = [$o, $prog];
         }
 
@@ -192,7 +212,7 @@ class DemoSeed extends Command
         $run = $planner->replan('見本のデータを入れた', $users['F1001'], $now);
         $this->info('見本を入れました: 受注 '.Order::count().' 件・工程 '.OrderStep::count().' 件・棚 '.Rack::count().'・現物 '.Package::count().' 件。計画（'.$run->engineLabel().'）: '.$run->status.' '.$run->message);
         // 元に戻すジョブ（kdeck）が読む1行
-        $this->line(json_encode(['orders' => Order::count(), 'steps' => OrderStep::count(), 'racks' => Rack::count(), 'packages' => Package::count(), 'plan' => $run->status]));
+        $this->line(json_encode(['orders' => Order::count(), 'steps' => OrderStep::count(), 'racks' => Rack::count(), 'packages' => Package::count(), 'materials' => Material::count(), 'plan' => $run->status]));
         return $run->status === 'done' ? self::SUCCESS : self::FAILURE;
     }
 }

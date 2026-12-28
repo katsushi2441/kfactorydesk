@@ -15,10 +15,15 @@ class CreateOrder extends CreateRecord
     protected function afterCreate(): void
     {
         $rid = $this->data['routing_id'] ?? null;
-        if ($rid && $this->record->steps()->count() === 0 && ($r = Routing::with('steps')->find($rid))) {
+        if ($rid && $this->record->steps()->count() === 0 && ($r = Routing::with(['steps', 'materials'])->find($rid))) {
             foreach ($r->steps as $s) {
                 OrderStep::create(['order_id' => $this->record->id, 'seq' => $s->seq, 'name' => $s->name, 'resource_id' => $s->resource_id,
                     'setup_minutes' => $s->setup_minutes, 'seconds_per_unit' => $s->seconds_per_unit]);
+            }
+            if ($this->record->materials()->count() === 0) {
+                foreach ($r->materials as $m) {
+                    \App\Models\OrderMaterial::create(['order_id' => $this->record->id, 'material_id' => $m->material_id, 'quantity' => ceil($m->quantity_per * $this->record->quantity * 100) / 100]);
+                }
             }
         }
     }

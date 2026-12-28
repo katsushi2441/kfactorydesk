@@ -4,6 +4,7 @@ namespace App\Filament\Resources\Orders;
 
 use App\Filament\Resources\Orders\Pages;
 use App\Models\Machine;
+use App\Models\Material;
 use App\Models\Order;
 use App\Models\Routing;
 use BackedEnum;
@@ -90,6 +91,12 @@ class OrderResource extends Resource
                     DatePicker::make('pickup_date')->label('外注の引取日')->columnSpan(2),
                 ])->deletable(fn () => true)
                     ->helperText('かかる時間は「段取り＋数量×1個あたり」。工程を直したら、計画ボードで「組み直す」を押してください。'),
+            ]),
+            Section::make('材料')->schema([
+                Repeater::make('materials')->label('')->relationship()->columns(6)->defaultItems(0)->addActionLabel('材料を足す')->schema([
+                    Select::make('material_id')->label('材料')->options(fn () => Material::where('active', true)->orderBy('code')->get()->mapWithKeys(fn ($m) => [$m->id => $m->label().'（'.$m->unit.'）']))->required()->columnSpan(4),
+                    TextInput::make('quantity')->label('この受注で使う数')->numeric()->required()->minValue(0.01)->columnSpan(2),
+                ])->helperText('工程の型から写すと、型の「1個あたり」に数量を掛けた数が入ります。最初の工程に着手すると、在庫から引かれます。'),
             ]),
         ]);
     }

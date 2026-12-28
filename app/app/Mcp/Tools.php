@@ -15,6 +15,7 @@ use RuntimeException;
  *  - factory_where: 受注番号かラベルの番号から、現物がどの棚にあるか
  *  - factory_shipments: 出荷の予定（日ごと。完成したか・棚にあるか）
  *  - factory_plan_runs: 組み直しの記録（いつ・なぜ・何件動いたか）
+ *  - factory_materials: 材料の在庫・入荷の予定・これから使う数・過不足と、発注の案
  * 受注の登録・計画の組み直し・実績の入力・棚の移動・積み込みは、人が画面で行う。AI の道具は無い。
  */
 class Tools
@@ -34,6 +35,8 @@ class Tools
                 'inputSchema' => $o(['from' => $str('YYYY-MM-DD から（既定は今日）'), 'to' => $str('YYYY-MM-DD まで（既定は from の7日後）')])],
             ['name' => 'factory_plan_runs', 'description' => '計画の組み直しの記録（新しい順）。いつ・だれが・理由・エンジン・動いた工程の数・遅れる受注の数。',
                 'inputSchema' => $o([])],
+            ['name' => 'factory_materials', 'description' => '材料ごとの在庫・入荷の予定（発注済み）・これから使う数・過不足と、直近の組み直しで出た発注の案（frePPLe のエンジンのときだけ出る）。',
+                'inputSchema' => $o([])],
         ];
     }
 
@@ -46,8 +49,26 @@ class Tools
             'factory_where' => self::where($a),
             'factory_shipments' => self::shipments($a),
             'factory_plan_runs' => self::planRuns(),
+            'factory_materials' => self::materials(),
             default => throw new RuntimeException("「{$name}」という道具はありません。受注の登録・計画の組み直し・実績の入力・棚の移動・積み込みは人が画面で行います。"),
         };
+    }
+
+    private static function materials(): array
+    {
+        $rows = \App\Models\Material::where('active', true)->with('arrivals')->orderBy('code')->get()->map(function ($m) {
+            $need = $m->need();
+            $in = (float) $m->arrivals->sum('quantity');
+            return ['code' => $m->code, 'name' => $m->name, 'unit' => $m->unit, 'on_hand' => $m->on_hand, 'incoming' => $in, 'need' => $need, 'balance' => round($m->on_hand + $in - $need, 2),
+                'supplier' => $m->supplier, 'lead_days' => $m->lead_days,
+                'arrivals' => $m->arrivals->map(fn ($a) => ['due_date' => $a->due_date->toDateString(), 'quantity' => $a->quantity, 'note' => $a->note])->all()];
+        })->all();
+        $run = PlanRun::where('status', 'done')->orderByDesc('id')->first();
+        $plans = $run ? $run->materialPlans()->with('material')->get()->map(fn ($p) => ['material' => $p->material->code, 'name' => $p->material->name, 'quantity' => $p->quantity,
+            'order_by' => $p->order_at->format('Y-m-d'), 'arrive' => $p->arrive_at->format('Y-m-d'), 'for_orders' => $p->orders])->all() : [];
+        $short = count(array_filter($rows, fn ($r) => $r['balance'] < 0));
+        return [['materials' => $rows, 'purchase_proposals' => $plans, 'plan_engine' => $run?->engineLabel(),
+            'note' => '発注の案は、計画のエンジンが frePPLe のときだけ出ます。内蔵のエンジンは材料を見ずに計画します。'], '材料 '.count($rows).' 件・足りない材料 '.$short.' 件・発注の案 '.count($plans).' 件'];
     }
 
     private static function date(string $s): string

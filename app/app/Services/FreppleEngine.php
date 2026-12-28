@@ -3,6 +3,8 @@
 namespace App\Services;
 
 use App\Models\Machine;
+use App\Models\Material;
+use App\Models\MaterialArrival;
 use App\Models\ResourceStop;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -16,7 +18,10 @@ use RuntimeException;
  *  3. 工程ごとの計画（workorder）を読んで、開始・終了を返す
  * frePPLe は納期から逆算して、間に合う一番遅い時刻に置く（内蔵のエンジンは前詰め）。
  * 着手・確定の工程は frePPLe に送らず、その時間は機械の稼働を止めて表す。残りの工程は、その終わりより前には置かせない（fence）。
- * 名前のつなぎ: 受注=demand／受注の工程の並び=routing（名前は受注番号）／工程=operation（名前は 受注番号/工程の番号）／機械=resource。
+ * 材料: 在庫（buffer）・仕入先の日数（itemsupplier）・入荷の予定（発注済みの purchaseorder）・受注ごとの必要量（operationmaterial）を送る。
+ *   frePPLe は、材料が入る日より前には工程を置かない。足りない分は発注の案（proposed の purchaseorder）を出すので、それを読んで $purchases に入れる。
+ * 外注の引取日: 外注の次の工程は、引取日の始業より前には置かせない（fence）。
+ * 名前のつなぎ: 受注=demand／材料=item（名前は M:コード）／受注の工程の並び=routing（名前は受注番号）／工程=operation（名前は 受注番号/工程の番号）／機械=resource。
  */
 class FreppleEngine
 {
@@ -24,6 +29,9 @@ class FreppleEngine
     private const CAL = 'worktime';
 
     private string $url;
+
+    /** 発注の案（plan() のあとに読む）: [material_id, 数, 発注する日, 入る日, [受注番号 => 数]] */
+    public array $purchases = [];
 
     public function __construct()
     {
@@ -37,6 +45,7 @@ class FreppleEngine
             throw new RuntimeException('frePPLe の場所（KFACTORYDESK_FREPPLE_URL）が決まっていません。');
         }
         $cal = new WorkCalendar();
+        $this->purchases = [];
         $this->task('/execute/api/empty/?all=1');
         $this->param('currentdate', $now->format('Y-m-d H:i:s'));
 
@@ -60,6 +69,8 @@ class FreppleEngine
         }
         $send = [];      // 受注 => 送る工程
         $fence = [];     // 受注 => 残りの工程を始めてよい時刻
+        $after = [];     // 工程の id => この時刻より前には始めない（前の工程が外注で、引取日が決まっているとき）
+        $outside = Machine::where('kind', 'outside')->pluck('id')->flip();
         foreach ($orders as $o) {
             $ready = $now->copy();
             foreach ($o->steps as $s) {
@@ -74,8 +85,14 @@ class FreppleEngine
                     $ready = $this->later($ready, $to);
                 } else {
                     $send[$o->id][] = $s;
+                    if ($pick ?? null) {
+                        $after[$s->id] = $pick;
+                    }
                 }
+                $pick = $s->status !== 'done' && $s->pickup_date && $s->resource_id && $outside->has($s->resource_id)
+                    ? $cal->align(Carbon::parse($s->pickup_date->toDateString().' 00:00')) : null;
             }
+            $pick = null;
             $fence[$o->id] = $ready;
         }
         $res = Machine::where('active', true)->get();
@@ -96,8 +113,29 @@ class FreppleEngine
         }
         $resById = $res->keyBy('id');
 
+        // 材料: 品目・仕入先と日数・在庫
+        $mats = Material::where('active', true)->get()->keyBy('id');
+        $matByName = [];
+        if ($mats->isNotEmpty()) {
+            $sup = $mats->map(fn (Material $m) => $this->supName($m))->unique()->values();
+            $this->put('supplier', $sup->map(fn ($n) => ['name' => $n])->all());
+            $this->put('item', $mats->map(fn (Material $m) => ['name' => $this->matName($m), 'description' => mb_substr($m->name, 0, 200)])->values()->all());
+            foreach ($mats as $m) {
+                $matByName[$this->matName($m)] = $m->id;
+                $row = ['item' => $this->matName($m), 'supplier' => $this->supName($m), 'location' => self::LOC, 'leadtime' => ((int) $m->lead_days).' 00:00:00'];
+                if ($m->order_min > 0) {
+                    $row['sizeminimum'] = $m->order_min;
+                }
+                if ($m->order_multiple > 0) {
+                    $row['sizemultiple'] = $m->order_multiple;
+                }
+                $this->post('itemsupplier', $row);
+                $this->post('buffer', ['item' => $this->matName($m), 'location' => self::LOC, 'onhand' => max(0, $m->on_hand)]);
+            }
+        }
+
         // 受注ごとに、品目・工程の並び・工程・機械の割り当て・受注を送る
-        $items = $routings = $ops = $opres = $demands = [];
+        $items = $routings = $ops = $opres = $opmat = $demands = [];
         foreach ($orders as $o) {
             if (empty($send[$o->id])) {
                 continue;
@@ -108,12 +146,20 @@ class FreppleEngine
                 $name = $o->no.'/'.$s->seq;
                 $op = ['name' => $name, 'type' => 'time_per', 'location' => self::LOC, 'owner' => $o->no, 'priority' => $s->seq,
                     'duration' => $this->dur($s->setup_minutes * 60), 'duration_per' => $this->dur((float) $s->seconds_per_unit)];
-                if ($i === 0 && $fence[$o->id]->gt($now)) {
-                    $op['fence'] = $this->dur($fence[$o->id]->getTimestamp() - $now->getTimestamp());
+                $notBefore = $this->later($i === 0 ? $fence[$o->id] : $now, $after[$s->id] ?? null);
+                if ($notBefore->gt($now)) {
+                    // fence は稼働の時間で数えられる（暦の時間で渡すと、その分だけ遅くなる。frePPLe 10.0 で実測）
+                    $op['fence'] = $this->dur($cal->between($now, $notBefore) * 60);
                 }
                 $ops[] = $op;
                 if ($s->resource_id && isset($resById[$s->resource_id])) {
                     $opres[] = ['operation' => $name, 'resource' => $this->resName($resById[$s->resource_id]), 'quantity' => 1];
+                }
+            }
+            // 材料は、送る最初の工程の始まりで使う（もう在庫から引いた分は送らない）
+            foreach ($o->materials as $m) {
+                if (! $m->issued_at && $m->quantity > 0 && $o->quantity > 0 && isset($mats[$m->material_id])) {
+                    $opmat[] = ['operation' => $o->no.'/'.$send[$o->id][0]->seq, 'item' => $this->matName($mats[$m->material_id]), 'quantity' => -round($m->quantity / $o->quantity, 6), 'type' => 'start'];
                 }
             }
             $demands[] = ['name' => $o->no, 'item' => $o->no, 'location' => self::LOC, 'customer' => 'customer', 'quantity' => $o->quantity,
@@ -128,7 +174,11 @@ class FreppleEngine
         foreach ($opres as $r) {
             $this->post('operationresource', $r);   // まとめて送ると重複と誤って判定される（frePPLe 10.0 で実測）ので1件ずつ
         }
+        foreach ($opmat as $r) {
+            $this->post('operationmaterial', $r);
+        }
         $this->put('demand', $demands);
+        $this->arrivals($mats, $now);
 
         $this->task('/execute/api/runplan/?constraint=capa,mfg_lt,po_lt&plantype=1&env=supply');
 
@@ -148,6 +198,21 @@ class FreppleEngine
         if (! $out) {
             throw new RuntimeException('frePPLe から計画が返ってきませんでした。');
         }
+        foreach ($this->get('/api/input/purchaseorder/?format=json&status=proposed') as $p) {
+            $mid = $matByName[$p['item'] ?? ''] ?? null;
+            if ($mid && ! empty($p['startdate']) && ! empty($p['enddate']) && (float) $p['quantity'] > 0) {
+                $peg = [];
+                foreach ((array) ($p['plan']['pegging'] ?? []) as $no => $q) {
+                    $peg[(string) $no] = round((float) $q, 2);
+                }
+                // 発注する日が休みの日なら、その前の稼働日にする（早く発注するぶんには困らない）。今日より前にはしない
+                $orderAt = Carbon::parse($p['startdate'], $now->getTimezone());
+                for ($i = 0; $i < 14 && ! $cal->isWorkday($orderAt) && $orderAt->copy()->subDay()->startOfDay()->gte($now->copy()->startOfDay()); $i++) {
+                    $orderAt = $orderAt->copy()->subDay()->startOfDay()->addMinutes($cal->endMin());
+                }
+                $this->purchases[] = [$mid, round((float) $p['quantity'], 2), $orderAt, Carbon::parse($p['enddate'], $now->getTimezone()), $peg];
+            }
+        }
         return $out;
     }
 
@@ -160,6 +225,37 @@ class FreppleEngine
         }
         return 'frePPLe につながりました。';
     }
+
+    /**
+     * 入荷の予定（発注済み）を送る。frePPLe 10.0 は purchaseorder を API で作れない（500「column "startdate" specified more than once」・実測）ので、
+     * CSV を取り込み用のフォルダに上げて、取り込みのタスクで入れる。前の回のファイルが残るので、0件でも見出しだけ上げて置きかえる。
+     */
+    private function arrivals(Collection $mats, Carbon $now): void
+    {
+        $csv = "reference,item,supplier,location,quantity,startdate,enddate,status\n";
+        $n = 0;
+        foreach (MaterialArrival::whereNull('received_at')->whereIn('material_id', $mats->keys())->get() as $a) {
+            $m = $mats[$a->material_id];
+            $due = $this->later($now, Carbon::parse($a->due_date->toDateString().' 00:00'));   // 予定の日を過ぎた分は、今日入るものとして数える
+            $csv .= implode(',', ['ARR-'.$a->id, $this->csv($this->matName($m)), $this->csv($this->supName($m)), self::LOC, $a->quantity,
+                $due->copy()->subDays((int) $m->lead_days)->format('Y-m-d H:i:s'), $due->format('Y-m-d H:i:s'), 'confirmed'])."\n";
+            $n++;
+        }
+        $r = Http::withBasicAuth((string) config('kfactorydesk.frepple.user'), (string) config('kfactorydesk.frepple.password'))->timeout(120)
+            ->attach('purchaseorder.csv', $csv, 'purchaseorder.csv')->post($this->url.'/execute/uploadtofolder/0/');
+        if (! $r->successful() || ! str_contains($r->body(), 'OK')) {
+            throw new RuntimeException('frePPLe へ入荷の予定を送れませんでした: '.mb_substr(strip_tags($r->body()), 0, 300));
+        }
+        if ($n > 0) {
+            $this->task('/execute/api/importfromfolder/');
+        }
+    }
+
+    private function csv(string $v): string { return '"'.str_replace('"', '""', $v).'"'; }
+
+    private function matName(Material $m): string { return 'M:'.$m->code; }
+
+    private function supName(Material $m): string { return trim((string) $m->supplier) !== '' ? trim((string) $m->supplier) : '仕入先'; }
 
     private function resName(Machine $r): string { return $r->code.' '.$r->name; }
 

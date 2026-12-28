@@ -25,6 +25,10 @@ Laravel 13 ＋ Filament 5（どちらも MIT）で作り、PHP 8.3 と SQLite �
   - 「組み直す」: 理由を書いて組み直す。動いた工程が、機械・受注番号・前・後・ずれで並ぶ。
   - 「機械を止める」: 故障・点検の時間を入れる。組み直すと、その時間を避けて並べ直す。
   - 帯を選ぶと、確定にする・外す。
+- **材料**: 材料ごとに、在庫・仕入先・発注から入るまでの日数・発注の最小の数と単位・入荷の予定（発注済み）。工程の型に「製品1個あたり」を入れておくと、受注に数量を掛けて写る。最初の工程に着手すると、その受注の分が在庫から引かれる。
+- **材料の手配**: 材料ごとの過不足（在庫＋入荷の予定−これから使う数）、発注の案、入荷の予定。入荷は「受け入れる」で在庫に足す。
+  - 発注の案は、計画のエンジンが frePPLe のときに、組み直しのたびに出る（いつまでに・いくつ・どの受注の分か）。「発注して、入荷の予定にする」を押すと、次の組み直しから発注済みとして数える。
+  - 内蔵のエンジンは材料を見ない（過不足の数だけ見せる）。
 - **組み直しの記録**: いつ・だれが・理由・エンジン・動いた工程の数・遅れる受注の数。
 - **出荷の予定**: 日ごとに、受注が完成したか・箱がどの棚に何箱あるか・何箱積んだか。出荷予定日を過ぎて積んでいない受注は一番上。
 - **現場（バーコード）**: スマホの幅で使える。バーコードリーダー（キーボードとして番号と Enter を送るもの）をそのまま使える。
@@ -34,18 +38,18 @@ Laravel 13 ＋ Filament 5（どちらも MIT）で作り、PHP 8.3 と SQLite �
   - 積み込み: 現物のラベルを読む。受注の箱が全部そろうと出荷済みになる。
 - **棚の現物**: どの棚に何があるかの一覧（棚・受注番号・得意先・出荷予定で絞る）。
 - **看板・ラベル・棚番の印刷**: CODE39 のバーコードつき。看板＝受注番号＋工程の番号2桁／製品ラベル＝受注番号＋箱番2桁。
-- **マスタ**: 機械・外注先／工程の型／得意先／棚。
+- **マスタ**: 機械・外注先／工程の型／材料／得意先／棚。
 - **立場**: 担当（現場の読み取り・見るだけ）／責任者（受注・工程・計画・マスタ）／管理者（社員・アカウント・記録）。
 - **記録**: 受注・計画の組み直し・工程の実績・棚・出荷・社員とアカウントの変更を、時刻と名前つきで残す（消せない）。移動の記録も消せない。
-- **AI の入口（MCP）**: 読むだけ。`factory_orders`・`factory_order`・`factory_where`・`factory_shipments`・`factory_plan_runs`。
+- **AI の入口（MCP）**: 読むだけ。`factory_orders`・`factory_order`・`factory_where`・`factory_shipments`・`factory_plan_runs`・`factory_materials`。
 
 ## まだ無いもの（2026-12-28）
 
 - 祝日・会社の休みのカレンダー（稼働は曜日と時刻だけ）。機械ごとの稼働時間の違い・交替勤務。
 - 段取りを減らす並べ方（同じ品種を続ける）。前の計画からなるべく動かさない組み直し。→ OR-Tools の版で足す予定。
-- 材料・在庫を見た計画（frePPLe の版でも、いまは機械の能力だけを送っている）。
+- 内蔵のエンジンで材料を見た計画（材料が入る日に合わせて置くのは frePPLe の版だけ）。材料の棚卸し・ロット・仕入先への注文書。発注の案は frePPLe が期限から逆算して出すので、「いま発注すれば早く入る」という案にはならない。
 - 計画ボードで帯をドラッグして動かす手直し（いまは確定の付け外しと組み直しだけ）。
-- frePPLe の版では、外注の引取日を見ていない。frePPLe は納期から逆算して置くので、内蔵の版（前詰め）とは並びが大きく変わる。
+- frePPLe は納期から逆算して置くので、内蔵の版（前詰め）とは並びが大きく変わる。あした機械を止めても、その日に工程が無ければ何も動かない。組み直しは見本の大きさで1分ほどかかる（内蔵は一瞬）。
 - 数量の一部だけの完成・出荷（分納）。不良・やり直し。
 - 元の基幹システムとの取り込み（CSV・API）。
 - iPhone のカメラでの読み取り（カメラは、ブラウザが BarcodeDetector を持つ Android の Chrome などだけ。iPhone はリーダーか手入力）。
@@ -92,7 +96,7 @@ $R composer install
 $R php artisan migrate:fresh --force
 $R php artisan kfactorydesk:demo-seed --fresh
 docker run -d --name kfactorydesk-dev -u $(id -u):$(id -g) --network host -v $PWD/app:/app -w /app kexpense-dev php artisan serve --host=127.0.0.1 --port=18412
-/usr/bin/python3 scripts/flow_test.py http://127.0.0.1:18412 <デモのパスワード>   # 画面を操作して30項目を確かめる。画面は outputs/screens/
+/usr/bin/python3 scripts/flow_test.py http://127.0.0.1:18412 <デモのパスワード>   # 画面を操作して35項目（frePPLe は36項目）を確かめる。画面は outputs/screens/
 ```
 
 ## frePPLe（計画のエンジン・入れるときだけ）
@@ -111,7 +115,14 @@ cd frepple && printf 'FREPPLE_DB_PASSWORD=%s\n' "$(openssl rand -hex 16)" > .env
   - 機械の割り当て（operationresource）は、まとめて送ると重複と誤って判定される。1件ずつ送る。
   - まとめての PUT は、あるものの上書きだけ（無いものは作らない）。新しく作るのは POST。
   - 空にするのは `/execute/api/empty/?all=1`。設定の値（parameter）も消える。
-- 本体は、組み直すたびに frePPLe を空にして、いまの受注・工程・機械・稼働の時間を送り直す。frePPLe はこのシステム専用に1つ動かす。
+- 2026-12-28 に材料で確かめたこと（`frepple/spike/spike2.py`・`spike2b.py`）:
+  - 在庫（buffer の onhand）・仕入先の日数（itemsupplier の leadtime・sizeminimum・sizemultiple）・受注ごとの必要量（operationmaterial・数はマイナス・type=start）を送ると、材料が入る日より前には工程を置かず、足りない分を発注の案（status=proposed の purchaseorder）にする。案の `plan.pegging` で、どの受注の分かが分かる。
+  - 入荷の予定（status=confirmed の purchaseorder）は、API の POST では作れない（500「column "startdate" specified more than once」）。CSV を `/execute/uploadtofolder/0/` に上げて、`/execute/api/importfromfolder/` のタスクで入れる。時刻は落ちて日付だけになる。
+  - 工程の fence（この時刻より前に始めさせない）は、稼働の時間で数えられる。暦の時間で渡すと、そのぶん遅くなる（外注の引取日で実測）。
+  - 遅れの理由は `/constraint/?format=json` で読める（材料か、製造の時間か）。
+- 本体は、組み直すたびに frePPLe を空にして、いまの受注・工程・機械・稼働の時間・材料・在庫・入荷の予定を送り直す。frePPLe はこのシステム専用に1つ動かす。
+- 外注の引取日は、外注の次の工程を「引取日の始業より前には置かせない」形で渡す。
+- 確かめ方: `.env` を `KFACTORYDESK_ENGINE=frepple` にして見本を入れ直し、`scripts/flow_test.py` を通す（36項目。内蔵は35項目）。
 
 ## ライセンス
 

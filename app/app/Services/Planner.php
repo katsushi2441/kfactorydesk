@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\AuditLog;
+use App\Models\MaterialPlan;
 use App\Models\Order;
 use App\Models\OrderStep;
 use App\Models\PlanChange;
@@ -29,7 +30,7 @@ class Planner
     {
         $now = ($now ?? now())->copy()->second(0);
         $engine = $this->engineName();
-        $orders = Order::with(['steps.resource', 'steps.order'])->whereIn('status', ['open', 'making'])->get();
+        $orders = Order::with(['steps.resource', 'steps.order', 'materials'])->whereIn('status', ['open', 'making'])->get();
         $before = [];
         foreach ($orders as $o) {
             foreach ($o->steps as $s) {
@@ -37,13 +38,15 @@ class Planner
             }
         }
         try {
-            $plan = $engine === 'frepple' ? app(FreppleEngine::class)->plan($orders, $now) : app(BuiltinEngine::class)->plan($orders, $now);
+            $eng = $engine === 'frepple' ? app(FreppleEngine::class) : app(BuiltinEngine::class);
+            $plan = $eng->plan($orders, $now);
+            $purchases = $eng->purchases ?? [];
         } catch (\Throwable $e) {
             return PlanRun::create(['at' => now(), 'user_id' => $by?->id, 'user_name' => $by?->name, 'engine' => $engine, 'reason' => $reason,
                 'status' => 'failed', 'message' => mb_substr($e->getMessage(), 0, 1000)]);
         }
 
-        return DB::transaction(function () use ($orders, $plan, $before, $engine, $reason, $by) {
+        return DB::transaction(function () use ($orders, $plan, $purchases, $before, $engine, $reason, $by) {
             $run = PlanRun::create(['at' => now(), 'user_id' => $by?->id, 'user_name' => $by?->name, 'engine' => $engine, 'reason' => $reason, 'status' => 'done']);
             $total = 0;
             $moved = 0;
@@ -61,6 +64,9 @@ class Planner
                         $moved++;
                     }
                 }
+            }
+            foreach ($purchases as [$mid, $qty, $orderAt, $arriveAt, $peg]) {
+                MaterialPlan::create(['plan_run_id' => $run->id, 'material_id' => $mid, 'quantity' => $qty, 'order_at' => $orderAt, 'arrive_at' => $arriveAt, 'orders' => $peg]);
             }
             $late = Order::with('steps')->whereIn('status', ['open', 'making'])->get()->filter(fn (Order $o) => $o->isLate())->count();
             $run->update(['steps_total' => $total, 'steps_moved' => $moved, 'orders_late' => $late]);

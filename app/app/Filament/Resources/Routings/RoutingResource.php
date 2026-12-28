@@ -59,6 +59,10 @@ class RoutingResource extends Resource
                 TextInput::make('setup_minutes')->label('段取り（分）')->numeric()->default(0)->minValue(0)->columnSpan(2),
                 TextInput::make('seconds_per_unit')->label('1個あたり（秒）')->numeric()->default(0)->minValue(0)->columnSpan(2),
             ])->helperText('かかる時間は「段取り＋数量×1個あたり」。外注先は、段取りの欄に、出してから戻るまでの稼働の時間（分）を入れます。'),
+            Repeater::make('materials')->label('材料')->relationship()->columns(6)->defaultItems(0)->addActionLabel('材料を足す')->schema([
+                Select::make('material_id')->label('材料')->options(fn () => \App\Models\Material::where('active', true)->orderBy('code')->get()->mapWithKeys(fn ($m) => [$m->id => $m->label().'（'.$m->unit.'）']))->required()->columnSpan(4),
+                TextInput::make('quantity_per')->label('製品1個あたり')->numeric()->required()->minValue(0.0001)->columnSpan(2),
+            ])->helperText('ロスの分を見込むなら、1.03 のように入れます。'),
         ]);
     }
 

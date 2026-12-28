@@ -38,6 +38,18 @@ class Order extends Model
 
     public function packages(): HasMany { return $this->hasMany(Package::class)->orderBy('kind')->orderBy('box_no'); }
 
+    public function materials(): HasMany { return $this->hasMany(OrderMaterial::class); }
+
+    /** 材料を在庫から引く（最初の工程に着手・完了したとき。もう引いた分は引かない） */
+    public function issueMaterials(?User $by = null): void
+    {
+        foreach ($this->materials()->whereNull('issued_at')->with('material')->get() as $m) {
+            $m->update(['issued_at' => now()]);
+            $m->material->decrement('on_hand', $m->quantity);
+            AuditLog::note('material', '材料を出した: '.$this->no.' '.$m->material->label().' '.Material::num($m->quantity).' '.$m->material->unit, $by, 'material:'.$m->material_id);
+        }
+    }
+
     public function statusLabel(): string { return self::STATUSES[$this->status] ?? (string) $this->status; }
 
     public function label(): string { return "{$this->no} {$this->item_name}"; }

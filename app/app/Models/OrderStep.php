@@ -48,6 +48,7 @@ class OrderStep extends Model
             throw new \DomainException('この工程は、もう'.$this->statusLabel().'になっています。');
         }
         $this->update(['status' => 'started', 'actual_start' => now(), 'started_by' => $by?->id]);
+        $this->order->issueMaterials($by);
         $this->order->refreshStatus();
         AuditLog::note('step', '着手: '.$this->order->no.' '.$this->name, $by, 'step:'.$this->id);
     }
@@ -58,6 +59,7 @@ class OrderStep extends Model
             throw new \DomainException('この工程は、もう完了になっています。');
         }
         $this->update(['status' => 'done', 'actual_start' => $this->actual_start ?? now(), 'actual_end' => now(), 'done_by' => $by?->id]);
+        $this->order->issueMaterials($by);
         $this->order->refreshStatus();
         if ($this->order->fresh()->status === 'made') {
             $this->order->ensurePackages();
