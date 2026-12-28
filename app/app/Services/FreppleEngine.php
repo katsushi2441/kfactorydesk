@@ -241,7 +241,7 @@ class FreppleEngine
                 $due->copy()->subDays((int) $m->lead_days)->format('Y-m-d H:i:s'), $due->format('Y-m-d H:i:s'), 'confirmed'])."\n";
             $n++;
         }
-        $r = Http::withBasicAuth((string) config('kfactorydesk.frepple.user'), (string) config('kfactorydesk.frepple.password'))->timeout(120)
+        $r = $this->auth()->timeout(120)
             ->attach('purchaseorder.csv', $csv, 'purchaseorder.csv')->post($this->url.'/execute/uploadtofolder/0/');
         if (! $r->successful() || ! str_contains($r->body(), 'OK')) {
             throw new RuntimeException('frePPLe へ入荷の予定を送れませんでした: '.mb_substr(strip_tags($r->body()), 0, 300));
@@ -268,10 +268,30 @@ class FreppleEngine
         return sprintf('%02d:%02d:%06.3f', intdiv($whole, 3600), intdiv($whole % 3600, 60), $sec - $whole + $whole % 60);
     }
 
+    private ?string $jwt = null;
+
+    private ?string $csrf = null;
+
     private function http()
     {
-        return Http::withBasicAuth((string) config('kfactorydesk.frepple.user'), (string) config('kfactorydesk.frepple.password'))
-            ->acceptJson()->asJson()->timeout(120);
+        return $this->auth()->acceptJson()->asJson()->timeout(120);
+    }
+
+    /** frePPLe の SECRET_KEY が設定にあれば、署名つきのトークン（JWT・HS256・10分）で通す。無ければユーザーとパスワード */
+    private function auth()
+    {
+        $secret = (string) config('kfactorydesk.frepple.secret');
+        if ($secret === '') {
+            return Http::withBasicAuth((string) config('kfactorydesk.frepple.user'), (string) config('kfactorydesk.frepple.password'));
+        }
+        if ($this->jwt === null) {
+            $b = fn (string $v) => rtrim(strtr(base64_encode($v), '+/', '-_'), '=');
+            $head = $b(json_encode(['alg' => 'HS256', 'typ' => 'JWT'])).'.'.$b(json_encode(['exp' => time() + 600, 'user' => (string) config('kfactorydesk.frepple.user')]));
+            $this->jwt = $head.'.'.$b(hash_hmac('sha256', $head, $secret, true));
+        }
+        // トークンで通すと、書き込みには CSRF の印が要る（無いと「CSRF cookie not set」）。同じ値をクッキーとヘッダーに入れる
+        $this->csrf ??= bin2hex(random_bytes(16));
+        return Http::withToken($this->jwt)->withHeaders(['Cookie' => 'csrftoken='.$this->csrf, 'X-CSRFToken' => $this->csrf]);
     }
 
     private function get(string $path): array
@@ -320,8 +340,10 @@ class FreppleEngine
         if (! $r->successful() || ! $id) {
             throw new RuntimeException("frePPLe のタスクを始められませんでした（{$path}）: ".mb_substr($r->body(), 0, 300));
         }
-        for ($i = 0; $i < 150; $i++) {
-            usleep(800000);
+        // はじめは細かく、だんだん間をあけて聞く（0.15秒から、長くて0.8秒。合わせて2分まで）
+        for ($i = 0, $waited = 0; $waited < 120000000; $i++) {
+            usleep($w = min(800000, 150000 + $i * 50000));
+            $waited += $w;
             $s = $this->http()->get($this->url.'/execute/api/status/?id='.$id)->json((string) $id) ?? [];
             $st = (string) ($s['status'] ?? '');
             if ($st === 'Done') {

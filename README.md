@@ -150,6 +150,11 @@ cd frepple && printf 'FREPPLE_DB_PASSWORD=%s\n' "$(openssl rand -hex 16)" > .env
   - 入荷の予定（status=confirmed の purchaseorder）は、API の POST では作れない（500「column "startdate" specified more than once」）。CSV を `/execute/uploadtofolder/0/` に上げて、`/execute/api/importfromfolder/` のタスクで入れる。時刻は落ちて日付だけになる。
   - 工程の fence（この時刻より前に始めさせない）は、稼働の時間で数えられる。暦の時間で渡すと、そのぶん遅くなる（外注の引取日で実測）。
   - 遅れの理由は `/constraint/?format=json` で読める（材料か、製造の時間か）。
+- 速さ（2026-12-28・見本の受注16件）: はじめは1回の組み直しに 66 秒かかった。うち 39 秒は、データを送る 86 回の要求（1回 0.44 秒）。frePPLe がユーザーとパスワードを要求のたびに確かめ直すため。
+  - `KFACTORYDESK_FREPPLE_SECRET` に frePPLe の SECRET_KEY を入れると、署名つきのトークン（JWT・HS256・`{"exp":…,"user":…}`）で通す。1回 0.01 秒になり、送る時間は 39 秒 → 2 秒、全体は 66 秒 → 約 30 秒。
+  - トークンで通すと、書き込みに CSRF の印（同じ値をクッキー `csrftoken` とヘッダー `X-CSRFToken` に）が要る。
+  - 残りの約 30 秒は、frePPLe がタスクごとにプログラムを起動する時間（空にする 6 秒・入荷予定の取り込み 5 秒・計画 17 秒。計画の計算そのものは 3 秒）。段階ごとの時間は `frepple/spike/timing.py` で数える。
+  - SECRET_KEY を持つ者は frePPLe のどのユーザーにもなれる。本体の `.env` は 600 にして、外に出さない。
 - 本体は、組み直すたびに frePPLe を空にして、いまの受注・工程・機械・稼働の時間・材料・在庫・入荷の予定を送り直す。frePPLe はこのシステム専用に1つ動かす。
 - 外注の引取日は、外注の次の工程を「引取日の始業より前には置かせない」形で渡す。
 - 確かめ方: `.env` を `KFACTORYDESK_ENGINE=frepple` にして見本を入れ直し、`scripts/flow_test.py` を通す（36項目。内蔵は35項目・OR-Tools は37項目。3つともつながる所では、内蔵のままで38項目）。

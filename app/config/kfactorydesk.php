@@ -24,6 +24,9 @@ return [
         'url' => rtrim((string) env('KFACTORYDESK_FREPPLE_URL', ''), '/'),
         'user' => (string) env('KFACTORYDESK_FREPPLE_USER', ''),
         'password' => (string) env('KFACTORYDESK_FREPPLE_PASSWORD', ''),
+        // frePPLe の SECRET_KEY（/etc/frepple/djangosettings.py）。入れると、パスワードの代わりに署名つきのトークンで通す。
+        // パスワードだと frePPLe が要求のたびに確かめ直し、1回 0.44 秒かかる（トークンは 0.01 秒・2026-12-28 実測）
+        'secret' => (string) env('KFACTORYDESK_FREPPLE_SECRET', ''),
     ],
 
     // ログイン: 社員番号とパスワード（password）／Google Workspace（google）／Microsoft 365（microsoft）
