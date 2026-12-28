@@ -521,7 +521,9 @@ class FreppleEngine
         return sprintf('%02d:%02d:%06.3f', intdiv($whole, 3600), intdiv($whole % 3600, 60), $sec - $whole + $whole % 60);
     }
 
-    private ?string $jwt = null;
+    private ?string $session = null;
+
+    private int $sessionAt = 0;
 
     private ?string $csrf = null;
 
@@ -530,21 +532,37 @@ class FreppleEngine
         return $this->auth()->acceptJson()->asJson()->timeout(120);
     }
 
-    /** frePPLe の SECRET_KEY が設定にあれば、署名つきのトークン（JWT・HS256・10分）で通す。無ければユーザーとパスワード */
+    /** frePPLe の SECRET_KEY が設定にあれば、署名つきのトークン（JWT・HS256）で入り、セッションで通す。無ければユーザーとパスワード */
     private function auth()
     {
         $secret = (string) config('kfactorydesk.frepple.secret');
         if ($secret === '') {
             return Http::withBasicAuth((string) config('kfactorydesk.frepple.user'), (string) config('kfactorydesk.frepple.password'));
         }
-        if ($this->jwt === null) {
+        // トークンで通すのは最初の1回だけ。返ってきたセッションのクッキーで、あとの要求を通す。
+        // トークンを毎回付けると、frePPLe は要求のたびにログインとして扱い、裏でシナリオごとの接続を開く。
+        // 要求が続くと PostgreSQL の接続が上限に届き、計画が空で返る（2026-12-29 実測: 全部送り直しで 300 近くまで増えた）。
+        // セッションは5分ごとに取り直す（トークンは取り直すたびに作るので、長い計画でも期限が切れない）。
+        $this->csrf ??= bin2hex(random_bytes(16));
+        if ($this->session === null || time() - $this->sessionAt > 300) {
             $b = fn (string $v) => rtrim(strtr(base64_encode($v), '+/', '-_'), '=');
             $head = $b(json_encode(['alg' => 'HS256', 'typ' => 'JWT'])).'.'.$b(json_encode(['exp' => time() + 600, 'user' => (string) config('kfactorydesk.frepple.user')]));
-            $this->jwt = $head.'.'.$b(hash_hmac('sha256', $head, $secret, true));
+            $jwt = $head.'.'.$b(hash_hmac('sha256', $head, $secret, true));
+            $r = Http::withToken($jwt)->acceptJson()->timeout(30)->get($this->url.'/api/common/parameter/?format=json&name=currentdate');
+            $sid = null;
+            foreach ($r->cookies()->toArray() as $c) {
+                if (($c['Name'] ?? '') === 'sessionid') {
+                    $sid = (string) $c['Value'];
+                }
+            }
+            if (! $r->successful() || ! $sid) {
+                throw new RuntimeException('frePPLe に入れませんでした（HTTP '.$r->status().'）。KFACTORYDESK_FREPPLE_SECRET と KFACTORYDESK_FREPPLE_USER を確かめてください。');
+            }
+            $this->session = $sid;
+            $this->sessionAt = time();
         }
-        // トークンで通すと、書き込みには CSRF の印が要る（無いと「CSRF cookie not set」）。同じ値をクッキーとヘッダーに入れる
-        $this->csrf ??= bin2hex(random_bytes(16));
-        return Http::withToken($this->jwt)->withHeaders(['Cookie' => 'csrftoken='.$this->csrf, 'X-CSRFToken' => $this->csrf]);
+        // 書き込みには CSRF の印が要る（無いと「CSRF cookie not set」）。同じ値をクッキーとヘッダーに入れる
+        return Http::withHeaders(['Cookie' => 'sessionid='.$this->session.'; csrftoken='.$this->csrf, 'X-CSRFToken' => $this->csrf]);
     }
 
     private function get(string $path): array
