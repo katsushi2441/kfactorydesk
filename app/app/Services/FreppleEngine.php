@@ -7,6 +7,7 @@ use App\Models\Material;
 use App\Models\MaterialArrival;
 use App\Models\Order;
 use App\Models\ResourceStop;
+use App\Models\SideResource;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
@@ -29,6 +30,8 @@ class FreppleEngine
 {
     private const LOC = 'factory';
     private const CAL = 'worktime';
+
+    private const CAL_ALWAYS = 'always';
 
     private string $url;
 
@@ -105,7 +108,8 @@ class FreppleEngine
             $this->reused = true;
             return [];
         }
-        $static = md5(json_encode(['v3', $cal->shifts(), $res->map(fn ($r) => [$r->id, $r->code, $r->name, $r->kind])->all(),
+        $sides = SideResource::where('active', true)->orderBy('id')->get()->keyBy('id');   // 人・金型（同時に使える数）
+        $static = md5(json_encode(['v4', $sides->map(fn ($t) => [$t->id, max(1, (int) $t->capacity)])->values()->all(), $cal->shifts(), $res->map(fn ($r) => [$r->id, $r->code, $r->name, $r->kind])->all(),
             $mats->map(fn (Material $m) => [$m->id, $m->code, $m->name, $m->supplier, $m->lead_days, $m->order_min, $m->order_multiple])->values()->all(), WorkCalendar::holidays()]));
         $st = $forceFull ? null : Cache::get(self::STATE);
         if ($st && ($st['static'] !== $static || count($st['cals']) > 200 || $this->marker() !== $st['marker'])) {
@@ -153,7 +157,7 @@ class FreppleEngine
 
         if ($this->full) {
             $this->task('/execute/api/empty/?all=1');
-            $st = ['marker' => bin2hex(random_bytes(8)), 'static' => $static, 'cals' => [], 'rescal' => [], 'buffers' => [], 'orders' => [], 'arr' => ['hash' => '', 'refs' => []]];
+            $st = ['marker' => bin2hex(random_bytes(8)), 'static' => $static, 'cals' => [], 'rescal' => [], 'sidecal' => [], 'buffers' => [], 'orders' => [], 'arr' => ['hash' => '', 'refs' => []]];
             $this->param('currentdate', $now->format('Y-m-d H:i:s'));
             $this->param('plan.webservice', 'false');   // 計画を frePPLe の中に常駐させない（使わない。計画のタスクが 17 秒 → 11 秒・実測）
             $this->param('kfactorydesk.sync', $st['marker']);
@@ -163,6 +167,11 @@ class FreppleEngine
             $this->put('customer', [['name' => 'customer']]);
             // 機械。外注先は能力を数えない
             $this->put('resource', $res->map(fn (Machine $r) => ['name' => $this->resName($r), 'location' => self::LOC, 'maximum' => 1] + ($r->kind === 'outside' ? ['constrained' => false] : []))->values()->all());
+            // 人・金型: 同時に使える数を上限にした資源。機械と違い、いつでも使える（工程の時間は機械の稼働で決まる）
+            if ($sides->isNotEmpty()) {
+                $this->put('calendar', [['name' => self::CAL_ALWAYS, 'defaultvalue' => 1]]);
+                $this->put('resource', $sides->map(fn ($t) => ['name' => 'side-'.$t->id, 'location' => self::LOC, 'available' => self::CAL_ALWAYS, 'maximum' => max(1, (int) $t->capacity)])->values()->all());
+            }
             // 材料: 品目・仕入先と日数
             if ($mats->isNotEmpty()) {
                 $this->put('supplier', $mats->map(fn (Material $m) => $this->supName($m))->unique()->values()->map(fn ($n) => ['name' => $n])->all());
@@ -190,6 +199,7 @@ class FreppleEngine
         foreach (ResourceStop::where('to_at', '>', $now)->orderBy('id')->get() as $stp) {
             $blocked[$stp->resource_id][] = [$stp->from_at, $stp->to_at];
         }
+        $sideBusy = [];  // 人・金型 => 動かさない工程が使っている時間
         $send = [];      // 受注 => 送る工程
         $fence = [];     // 受注 => 残りの工程を始めてよい時刻
         $after = [];     // 工程の id => この時刻より前には始めない（前の工程が外注で、引取日が決まっているとき）
@@ -209,6 +219,9 @@ class FreppleEngine
                     $to = $s->status === 'started' ? $this->later($now, $s->plan_end ?? WorkCalendar::forMachine($s->resource_id)->add($from, $s->minutes())) : ($s->plan_end ?? $from);
                     if ($s->resource_id && $to->gt($from)) {
                         $blocked[$s->resource_id][] = [$from, $to];
+                    }
+                    foreach ($to->gt($from) ? $s->sideIds() : [] as $sid) {
+                        $sideBusy[$sid][] = [$from, $to];
                     }
                     $ready = $this->later($ready, $to);
                 } else {
@@ -248,6 +261,44 @@ class FreppleEngine
                 throw new RuntimeException('frePPLe の機械の稼働を付けかえられませんでした: '.mb_substr($rr->body(), 0, 300));
             }
             $st['rescal'][$r->id] = $want;
+        }
+
+        // 人・金型: 動かさない工程が使っている時間は、その分だけ上限を下げる（上限の calendar を作って付けかえる）。機械の順番まで決めるときだけ
+        foreach ($this->materialsOnly ? [] : $sides as $t) {
+            $capN = max(1, (int) $t->capacity);
+            $pts = [];
+            foreach ($sideBusy[$t->id] ?? [] as [$f, $to]) {
+                if ($to->gt($now)) {
+                    $pts[] = [max($f->getTimestamp(), $now->getTimestamp()), 1];
+                    $pts[] = [$to->getTimestamp(), -1];
+                }
+            }
+            usort($pts, fn ($a, $b) => [$a[0], $a[1]] <=> [$b[0], $b[1]]);
+            $segs = [];
+            $n = 0;
+            foreach ($pts as $i => [$ts, $d]) {
+                $n += $d;
+                $next = $pts[$i + 1][0] ?? null;
+                if ($n > 0 && $next !== null && $next > $ts) {
+                    $segs[] = [Carbon::createFromTimestamp($ts, $now->getTimezone())->format('Y-m-d\TH:i:s'), Carbon::createFromTimestamp($next, $now->getTimezone())->format('Y-m-d\TH:i:s'), max(0, $capN - $n)];
+                }
+            }
+            $want = $segs ? 'sm-'.$t->id.'-'.substr(md5(json_encode([$capN, $segs])), 0, 10) : '';
+            if (($st['sidecal'][$t->id] ?? '') === $want) {
+                continue;
+            }
+            if ($want !== '' && ! in_array($want, $st['cals'], true)) {
+                $this->put('calendar', [['name' => $want, 'defaultvalue' => $capN]]);
+                foreach ($segs as [$f, $to, $v]) {
+                    $this->post('calendarbucket', ['calendar' => $want, 'value' => $v, 'priority' => 1, 'startdate' => $f, 'enddate' => $to]);
+                }
+                $st['cals'][] = $want;
+            }
+            $rr = $this->http()->put($this->url.'/api/input/resource/', [['name' => 'side-'.$t->id, 'location' => self::LOC, 'maximum_calendar' => $want !== '' ? $want : null]]);
+            if (! $rr->successful() || (int) $rr->json('updated') !== 1) {
+                throw new RuntimeException('frePPLe の人・金型の上限を付けかえられませんでした: '.mb_substr($rr->body(), 0, 300));
+            }
+            $st['sidecal'][$t->id] = $want;
         }
 
         // 在庫: 変わった材料だけ。上書きは通らない（PATCH・PUT とも失敗・実測）ので、消して作り直す
@@ -300,6 +351,11 @@ class FreppleEngine
                 $ops[] = $op;
                 if ($s->resource_id && isset($resById[$s->resource_id])) {
                     $opres[] = ['operation' => $name, 'resource' => $this->resName($resById[$s->resource_id]), 'quantity' => 1];
+                }
+                foreach ($this->materialsOnly ? [] : $s->sideIds() as $sid) {
+                    if (isset($sides[$sid])) {
+                        $opres[] = ['operation' => $name, 'resource' => 'side-'.$sid, 'quantity' => 1];
+                    }
                 }
             }
             // 材料は、送る最初の工程の始まりで使う（もう在庫から引いた分は送らない）

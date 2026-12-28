@@ -260,6 +260,15 @@ with sync_playwright() as p:
     ok('中間品を登録できる', m is not None and m.group(1) in pg.inner_text('table'), m.group(1) if m else body[:200])
     if m:
         go(pg, '/admin/floor'); pg.click('button:has-text("調べる")'); pg.wait_for_timeout(600); scan(pg, m.group(1)); ok('中間品のラベルを現場の画面で読める', '中間品' in pg.inner_text('body'))
+        use = pg.locator('button:has-text("使い切った")'); ok('現場の画面で中間品を読むと「使い切った」が出る', use.count() == 1)
+        go(pg, '/admin/packages'); pg.click('button:has-text("中間品を登録")'); pg.wait_for_timeout(900)
+        pg.locator('.fi-modal select').first.select_option(index=1); pg.locator('.fi-modal input[type="number"]').first.fill('200')
+        pg.locator('.fi-modal button[type=submit]').first.click(); pg.wait_for_timeout(1500); m2 = re.search(r'中間品を登録しました: (\S+)', pg.inner_text('body'))
+        if m2:
+            go(pg, '/admin/floor'); pg.click('button:has-text("調べる")'); pg.wait_for_timeout(600); scan(pg, m2.group(1))
+            pg.once('dialog', lambda d: d.accept())
+            pg.click('button:has-text("使い切った")'); pg.wait_for_timeout(1200); body = pg.inner_text('body'); scan(pg, m2.group(1))
+            ok('現場の画面で中間品を使い切りにできる', 'を使い切りにしました' in body and '使い切った（' in pg.inner_text('body') and pg.locator('button:has-text("使い切った")').count() == 0)
         go(pg, '/admin/packages'); find(m.group(1)); row = pg.locator('tr', has_text=m.group(1)); row.locator('button:has-text("使い切った")').click(); pg.wait_for_timeout(700)
         pg.locator('.fi-modal button:visible:has-text("確定")').last.click(); pg.wait_for_timeout(1500)
         ok('中間品を使い切りにできる', '使い切りにしました' in pg.inner_text('body') and m.group(1) not in pg.inner_text('table'))

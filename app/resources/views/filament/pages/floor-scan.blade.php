@@ -44,6 +44,11 @@
                         @if ($step->status !== 'done')<button type="button" wire:click="stepAct('finish')" style="flex:1;border-radius:12px;padding:14px;background:#0a9a8f;color:#fff;font-weight:800;font-size:17px">完了</button>@endif
                     </div>
                 @endif
+                @if ($mode === 'ask' && $wipId && $result['kind'] === 'ok')
+                    <div style="margin-top:12px">
+                        <button type="button" wire:click="useWip" wire:confirm="この中間品を、次の工程に入れて使い切ったものとして、棚から外します。" style="width:100%;border-radius:12px;padding:14px;background:#0a9a8f;color:#fff;font-weight:800;font-size:17px">使い切った</button>
+                    </div>
+                @endif
             </div>
         @endif
 

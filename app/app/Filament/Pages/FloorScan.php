@@ -42,6 +42,8 @@ class FloorScan extends Page
 
     public ?int $stepId = null;    // 実績を入れる工程
 
+    public ?int $wipId = null;     // 調べるで読んだ中間品（「使い切った」を押せる）
+
     public array $result = [];     // 直前に読んだものの表示
 
     public array $log = [];        // この画面で続けて読んだもの（新しい順）
@@ -52,6 +54,7 @@ class FloorScan extends Page
             $this->mode = $m;
             $this->result = [];
             $this->stepId = null;
+            $this->wipId = null;
             $this->code = '';
         }
     }
@@ -70,6 +73,7 @@ class FloorScan extends Page
     {
         $raw = $this->code;
         $this->code = '';
+        $this->wipId = null;
         $hit = Floor::identify($raw, $this->mode === 'step' ? 'step' : null);
         if ($hit['type'] === 'empty') {
             return;
@@ -98,7 +102,7 @@ class FloorScan extends Page
             $p->order->no.' '.$p->order->item_name.'（'.($p->order->customer?->name ?? '—').'）',
             $p->kindLabel().'・箱 '.$p->box_no.($p->quantity ? '・'.number_format($p->quantity).' '.$p->order->unit : ''),
             '出荷予定 '.((($p->lot?->ship_date) ?? $p->order->ship_date)?->format('n/j') ?? '—').($p->lot ? '（'.$p->lot->label().'）' : '').'・'.($p->order->carrier ?? '便の指定なし'),
-            $p->shipped_at ? '積み込み済み（'.$p->shipped_at->format('n/j H:i').'）' : ($p->rack ? '棚 '.$p->rack->code.'（'.($p->rack->zone ?? '').'）' : 'まだ棚に入っていません'),
+            $p->shipped_at ? ($p->kind === 'wip' ? '使い切った' : '積み込み済み').'（'.$p->shipped_at->format('n/j H:i').'）' : ($p->rack ? '棚 '.$p->rack->code.'（'.($p->rack->zone ?? '').'）' : 'まだ棚に入っていません'),
         ];
     }
 
@@ -111,6 +115,7 @@ class FloorScan extends Page
                 break;
             case 'package':
                 $this->say('ok', 'ラベル '.$hit['package']->label, $this->packageLines($hit['package']));
+                $this->wipId = $hit['package']->kind === 'wip' && ! $hit['package']->shipped_at ? $hit['package']->id : null;
                 break;
             case 'step':
                 $s = $hit['step'];
@@ -128,7 +133,7 @@ class FloorScan extends Page
                     $lines[] = '工程 '.$s->name.': '.$s->statusLabel().($s->plan_start && $s->status !== 'done' ? '（計画 '.$s->plan_start->format('n/j H:i').'〜）' : '');
                 }
                 foreach ($o->packages as $p) {
-                    $lines[] = $p->kindLabel().' 箱'.$p->box_no.': '.($p->shipped_at ? '積み込み済み' : ($p->rack ? '棚 '.$p->rack->code : '棚に無い'));
+                    $lines[] = $p->kindLabel().' 箱'.$p->box_no.': '.($p->shipped_at ? ($p->kind === 'wip' ? '使い切った' : '積み込み済み') : ($p->rack ? '棚 '.$p->rack->code : '棚に無い'));
                 }
                 $this->say('ok', '受注 '.$o->no, $lines);
                 break;
@@ -167,6 +172,22 @@ class FloorScan extends Page
         $this->stepId = $s->id;
         $this->say('ok', '看板 '.$s->order->no.' '.$s->name.'（'.$s->statusLabel().'）', [$s->order->item_name.'・'.number_format($s->lot?->quantity ?? $s->order->quantity).' '.$s->order->unit, ($s->resource?->name ?? '機械なし'),
             '計画 '.($s->plan_start ? $s->plan_start->format('n/j H:i').'〜'.$s->plan_end->format('n/j H:i') : 'まだ無い')]);
+    }
+
+    /** 調べるで読んだ中間品を、使い切り（次の工程に入れた）にする */
+    public function useWip(): void
+    {
+        $p = $this->wipId ? Package::with(['order.customer', 'rack'])->find($this->wipId) : null;
+        $this->wipId = null;
+        if (! $p) {
+            return;
+        }
+        try {
+            $p->useUp(auth()->user());
+            $this->say('ok', $p->label.' を使い切りにしました', [$p->order->no.' '.$p->order->item_name, '棚から外しました']);
+        } catch (\DomainException $e) {
+            $this->say('ng', $e->getMessage(), ['読んだ番号: '.$p->label]);
+        }
     }
 
     public function stepAct(string $act): void
