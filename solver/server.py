@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """kfactorydesk の計画ソルバー（OR-Tools）の入口。POST /solve に JSON、GET /health。
 環境変数: SOLVER_HOST（既定 127.0.0.1）・SOLVER_PORT（既定 18413）・SOLVER_TOKEN（入れると Authorization: Bearer が要る）。
+SOLVER_SOCKET にファイルの道筋を入れると、ポートを開けずにそのソケットで待つ（前に置く nginx から proxy_pass http://unix:… でつなぐ）。
 同時に解くのは1件だけ（CPU を使い切るので、重なったら待たせる）。"""
 import json, os, threading, hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -56,6 +57,21 @@ class H(BaseHTTPRequestHandler):
 
 
 if __name__ == '__main__':
+    sock = os.environ.get('SOLVER_SOCKET', '')
+    if sock:
+        import socket
+        class UnixServer(ThreadingHTTPServer):
+            address_family = socket.AF_UNIX
+            def server_bind(self):
+                if os.path.exists(self.server_address):
+                    os.unlink(self.server_address)
+                self.socket.bind(self.server_address)
+                os.chmod(self.server_address, 0o660)
+            def get_request(self):
+                conn, _ = self.socket.accept()
+                return conn, ('unix', 0)
+        print(f'kfactorydesk solver on {sock} (token {"あり" if TOKEN else "なし"})', flush=True)
+        UnixServer(sock, H).serve_forever()
     host, port = os.environ.get('SOLVER_HOST', '127.0.0.1'), int(os.environ.get('SOLVER_PORT', '18413'))
     print(f'kfactorydesk solver on {host}:{port} (token {"あり" if TOKEN else "なし"})', flush=True)
     ThreadingHTTPServer((host, port), H).serve_forever()

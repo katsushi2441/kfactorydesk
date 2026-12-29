@@ -19,3 +19,4 @@ __pycache__/
 /app/storage/framework/cache/data/
 /app/storage/framework/sessions/*
 /app/storage/logs/*.log
+/frepple/docker-compose.override.yml
