@@ -1,5 +1,5 @@
 #!/bin/bash
-# 倉庫管理（Kurage Warehouse Desk）との連携の確かめ。手元に2つのコンテナ（kfactorydesk-dev・kwarehousedesk-dev）があるときに動かす。
+# 倉庫管理（Kurage Warehouse Desk）との連携の確かめ。手元の共有の入口（コンテナ devgate・http://127.0.0.1:18401/<製品>/）に2つとも載っているときに動かす。
 # 2つとも見本を入れ直す → 同期 → 倉庫管理の側で受け入れ・引当・ピッキング・積み込み → 同期 → 受注が出荷済みになる、までを見る。
 # 終わったら、2つとも見本を入れ直し、生産管理の .env の連携の設定を外す。
 set -euo pipefail
@@ -9,8 +9,8 @@ TOKEN=$(grep '^KWAREHOUSEDESK_LINK_TOKEN=' "$WH/app/.env" | cut -d= -f2-)
 [ -n "$TOKEN" ] || { echo '倉庫管理の合言葉がありません'; exit 1; }
 clean() { sed -i '/^KFACTORYDESK_WAREHOUSE_/d' "$ENVF"; }
 trap 'clean; rm -f "$ROOT"/app/storage/wl_*.php "$WH"/app/storage/wl_*.php' EXIT
-clean; printf 'KFACTORYDESK_WAREHOUSE_URL=http://127.0.0.1:18450\nKFACTORYDESK_WAREHOUSE_TOKEN=%s\n' "$TOKEN" >> "$ENVF"
-F="docker exec -e HOME=/tmp kfactorydesk-dev php artisan"; W="docker exec -e HOME=/tmp kwarehousedesk-dev php artisan"
+clean; printf 'KFACTORYDESK_WAREHOUSE_URL=http://127.0.0.1:18401/kwarehousedesk\nKFACTORYDESK_WAREHOUSE_TOKEN=%s\n' "$TOKEN" >> "$ENVF"
+F="docker exec -w $ROOT/app devgate php artisan"; W="docker exec -w $(cd "$WH" && pwd)/app devgate php artisan"
 $F kfactorydesk:demo-seed --fresh >/dev/null; $W kwarehousedesk:demo-seed --fresh >/dev/null
 ok=0; ng=0; t() { if [ "$2" = "1" ]; then ok=$((ok+1)); echo "ok   $1  ${3:-}"; else ng=$((ng+1)); echo "NG   $1  ${3:-}"; fi; }
 out=$($F kfactorydesk:warehouse-sync --ping); t 'つながる' "$([[ "$out" == *つながります* ]] && echo 1 || echo 0)" "$out"

@@ -121,8 +121,8 @@ R="docker run --rm -u $(id -u):$(id -g) --network host -v $PWD/app:/app -w /app 
 $R composer install
 $R php artisan migrate:fresh --force
 $R php artisan kfactorydesk:demo-seed --fresh
-docker run -d --name kfactorydesk-dev -u $(id -u):$(id -g) --network host -v $PWD/app:/app -w /app kexpense-dev php artisan serve --host=127.0.0.1 --port=18412
-/usr/bin/python3 scripts/flow_test.py http://127.0.0.1:18412 <デモのパスワード>   # 画面を操作して確かめる（3つのエンジンにつながる所で 66 項目）。画面は outputs/screens/
+$R php artisan serve --host=127.0.0.1 --port=8000   # 試すあいだだけ動かす（終わったら Ctrl+C で止める。常駐させない）
+/usr/bin/python3 scripts/flow_test.py http://127.0.0.1:8000 <デモのパスワード>   # 画面を操作して確かめる（3つのエンジンにつながる所で 66 項目）。画面は outputs/screens/
 ```
 
 ## OR-Tools（計画のエンジン・入れるときだけ）
