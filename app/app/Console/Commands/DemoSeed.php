@@ -37,7 +37,7 @@ class DemoSeed extends Command
 
     protected $description = '架空の工場「くらげ紙器」の見本を入れる';
 
-    private const TABLES = ['work_patterns', 'order_lots', 'side_resources', 'holidays', 'material_plans', 'material_arrivals', 'order_materials', 'routing_materials', 'materials', 'plan_changes', 'plan_runs', 'package_moves', 'packages', 'racks', 'order_steps', 'orders', 'routing_steps', 'routings',
+    private const TABLES = ['warehouse_links', 'work_patterns', 'order_lots', 'side_resources', 'holidays', 'material_plans', 'material_arrivals', 'order_materials', 'routing_materials', 'materials', 'plan_changes', 'plan_runs', 'package_moves', 'packages', 'racks', 'order_steps', 'orders', 'routing_steps', 'routings',
         'resource_stops', 'resources', 'customers', 'audit_logs', 'mcp_logs', 'users', 'employees', 'departments', 'sessions'];
 
     public function handle(Planner $planner): int

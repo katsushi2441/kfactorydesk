@@ -56,6 +56,10 @@ Laravel 13 ＋ Filament 5（どちらも MIT）で作り、PHP 8.3 と SQLite �
 - **記録**: 受注・計画の組み直し・工程の実績・棚・出荷・社員とアカウントの変更を、時刻と名前つきで残す（消せない）。移動の記録も消せない。
 - **AI の入口（MCP）**: 読むだけ。`factory_orders`・`factory_order`・`factory_where`・`factory_shipments`・`factory_plan_runs`・`factory_materials`。
 
+### 倉庫管理とつなぐ（つないだときだけ）
+
+Kurage Warehouse Desk（kwarehousedesk・倉庫管理）の連携の口につなぐと、完成した受注が倉庫管理の入荷の予定に、出荷予定日のある受注が出荷の指示に入り、倉庫管理で出荷済みになった受注がこちらでも出荷済みになる。材料の在庫は、品番が同じものを倉庫管理の数に合わせる。設定しなければ何も変わらない。処理は `app/app/Services/WarehouseLink.php`、送ったものの控えは `warehouse_links`、試験は `scripts/warehouse_link_test.sh`（手元に2つのコンテナがあるとき。16項目）。
+
 ## まだ無いもの（2026-12-29）
 
 - 稼働の型は機械に付ける。人ごとの勤務時間（シフト・休み）は無く、人・金型は「同時に使える数」だけを見る。夜の停止をまたぐ工程は、止まっている間も人・金型を持ったままの扱い。「frePPLe だけ」のエンジンは休みの日を丸ごと止めるので、休みの日の朝まで続く夜勤が本体の稼働と少し違う（主のエンジン「frePPLe＋OR-Tools」は本体の稼働どおり）。
@@ -90,6 +94,7 @@ php artisan kfactorydesk:replan [--reason=…] [--show]   # 計画を組み直�
 php artisan kfactorydesk:replan --ping           # 設定してある frePPLe と OR-Tools につながるか（合言葉も）を確かめる
 php artisan kfactorydesk:check-plan              # 計画が決まりを守っているかを点検する
 php artisan kfactorydesk:mcp-call                # AI の入口（SSH）
+php artisan kfactorydesk:warehouse-sync [--ping]   # 倉庫管理（Kurage Warehouse Desk）と同期（つないだときだけ）
 ```
 
 ## 配布

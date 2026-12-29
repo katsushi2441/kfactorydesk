@@ -29,7 +29,7 @@ class AuditLogResource extends Resource
 
     protected static ?string $slug = 'audit-logs';
 
-    public const ACTIONS = ['order' => '受注', 'plan' => '計画', 'step' => '工程の実績', 'move' => '棚', 'ship' => '出荷', 'material' => '材料',
+    public const ACTIONS = ['order' => '受注', 'plan' => '計画', 'step' => '工程の実績', 'move' => '棚', 'ship' => '出荷', 'material' => '材料', 'warehouse' => '倉庫管理',
         'employee' => '社員', 'account' => 'アカウント', 'login' => 'ログイン'];
 
     public static function canAccess(): bool { return (bool) auth()->user()?->isAdmin(); }

@@ -85,6 +85,25 @@ cd frepple && printf 'FREPPLE_DB_PASSWORD=%s\n' "$(openssl rand -hex 16)" > .env
 
 計画が決まりを守っているか（機械の重なり・人と金型の数・工程の順番・休みの日・機械の稼働の時間）は、`php artisan kfactorydesk:check-plan` で点検できる。
 
+## 倉庫管理とつなぐ（任意）
+
+Kurage Warehouse Desk（倉庫管理）を別に置いてあるとき、`.env` に次の2つを書くとつながる。書かなければ何も変わらず、棚と現物はこのシステムの中で持つ。
+
+```
+KFACTORYDESK_WAREHOUSE_URL=https://example.co.jp/kwarehousedesk     # 倉庫管理の公開する URL
+KFACTORYDESK_WAREHOUSE_TOKEN=（倉庫管理の KWAREHOUSEDESK_LINK_TOKEN と同じ合言葉）
+KFACTORYDESK_WAREHOUSE_CODE=                                          # 倉庫の番号。空なら倉庫管理の最初の倉庫
+```
+
+`php artisan optimize` のあと、`php artisan kfactorydesk:warehouse-sync --ping` でつながるか確かめ、cron で数分ごとに `php artisan kfactorydesk:warehouse-sync` を動かす（「出荷の予定」の画面の「倉庫管理と同期」でも動く）。同期のたびに、次の4つをする。
+
+- 完成した受注（ロット）を、倉庫管理の「入荷の予定」に入れる。倉庫の人が、現場の画面で受け入れて棚に入れる
+- 出荷予定日のある受注（ロット）を、倉庫管理の「出荷の指示」に入れる。出荷先は、得意先の番号と名前で入る
+- 倉庫管理で出荷済みになった受注（ロット）を、こちらも出荷済みにする
+- 材料の在庫を、品番が同じものだけ、倉庫管理の「いまある数」に合わせる
+
+品番は、受注に品番があればその品番、別注（品番が空）は `FD-受注番号` で倉庫管理に入る。取引先と品目は、番号が同じなら同じものとして扱う。同じ受注を2回送っても、倉庫管理の側は1件のまま。**送ったあとに受注の数量・出荷予定日を変えても、倉庫管理の側は変わらない**（倉庫管理の画面で直す）。
+
 ## Google Workspace／Microsoft 365 で入る（任意）
 
 `.env` の `KFACTORYDESK_AUTH` を `google` か `microsoft` にし、`KFACTORYDESK_OIDC_CLIENT_ID`・`KFACTORYDESK_OIDC_CLIENT_SECRET` と、Google なら `KFACTORYDESK_GOOGLE_HD`（自社のドメイン）、Microsoft なら `KFACTORYDESK_MS_TENANT`（自社のテナント）を書く。自社のアカウントだけを通す。

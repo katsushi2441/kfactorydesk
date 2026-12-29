@@ -48,6 +48,13 @@ return [
     // AI の入口（POST /mcp）の合言葉。空なら HTTP の入口は使えない（SSH の入口 php artisan kfactorydesk:mcp-call は使える）
     'mcp_token' => (string) env('KFACTORYDESK_MCP_TOKEN', ''),
 
+    // 倉庫管理（Kurage Warehouse Desk）とつなぐ。url と token を書いたときだけ動く（php artisan kfactorydesk:warehouse-sync）
+    'warehouse' => [
+        'url' => rtrim((string) env('KFACTORYDESK_WAREHOUSE_URL', ''), '/'),       // 倉庫管理の公開する URL
+        'token' => (string) env('KFACTORYDESK_WAREHOUSE_TOKEN', ''),               // 倉庫管理の KWAREHOUSEDESK_LINK_TOKEN と同じ合言葉
+        'code' => (string) env('KFACTORYDESK_WAREHOUSE_CODE', ''),                 // 倉庫の番号（空なら、倉庫管理の最初の倉庫）
+    ],
+
     // 公開デモのときだけ true
     'demo' => (bool) env('KFACTORYDESK_DEMO', false),
     'demo_password' => (string) env('KFACTORYDESK_DEMO_PASSWORD', ''),

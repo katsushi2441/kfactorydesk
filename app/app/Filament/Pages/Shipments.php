@@ -43,6 +43,24 @@ class Shipments extends Page
 
     public function today(): void { $this->from = now()->toDateString(); }
 
+    /** 倉庫管理（Kurage Warehouse Desk）とつないであるときだけ出るボタン */
+    protected function getHeaderActions(): array
+    {
+        return [
+            \Filament\Actions\Action::make('warehouseSync')->label('倉庫管理と同期')->icon('heroicon-o-arrows-right-left')->color('gray')
+                ->visible(fn () => \App\Services\WarehouseLink::enabled() && auth()->user()?->canPlan())
+                ->requiresConfirmation()->modalDescription('完成した受注を倉庫管理の入荷の予定に、出荷予定日のある受注を出荷の指示に入れます。倉庫管理で出荷済みになった受注は、こちらも出荷済みになります。材料の在庫は、品番が同じものを倉庫管理の数に合わせます。')
+                ->action(function (): void {
+                    try {
+                        $r = \App\Services\WarehouseLink::sync(auth()->user());
+                        \Filament\Notifications\Notification::make()->title('倉庫管理と同期しました')->body(\App\Services\WarehouseLink::summary($r))->{$r['errors'] ? 'warning' : 'success'}()->persistent()->send();
+                    } catch (\DomainException $e) {
+                        \Filament\Notifications\Notification::make()->title($e->getMessage())->danger()->persistent()->send();
+                    }
+                }),
+        ];
+    }
+
     public static function row(Order $o): array
     {
         $prod = $o->packages->where('kind', 'product');
