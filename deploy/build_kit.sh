@@ -22,11 +22,10 @@ cp "$ROOT/INSTALL.md" "$ROOT/LICENSE" "$KIT/"; mkdir -p "$KIT/mcp" "$KIT/solver"
 cp "$ROOT/solver/model.py" "$ROOT/solver/server.py" "$ROOT/solver/test_model.py" "$ROOT/solver/requirements.txt" "$ROOT/solver/Dockerfile" "$KIT/solver/"
 sed -e 's#%h/work/kfactorydesk/solver#/path/to/kfactorydesk/solver#g' "$ROOT/solver/kfactorydesk-solver.service" > "$KIT/solver/kfactorydesk-solver.service"
 cp "$ROOT/frepple/docker-compose.yml" "$KIT/frepple/"
-# AI の入口の SSH の中継は当社の置き場所を外して入れる（接続先は同じフォルダの kfactorydesk_mcp.env から読む）
-sed -e "s#'/home/kojima/work/aixec/.env'#__DIR__ . '/kfactorydesk_mcp.env'#" -e "s#'/home/users/1/exbridge/bin/php'#'php'#" -e "s#aixec/.env#kfactorydesk_mcp.env#g" -e "s#/home/kojima/work/kfactorydesk/mcp/#/path/to/kfactorydesk/mcp/#g" \
-  "$ROOT/mcp/kfactorydesk_mcp_ssh.php" > "$KIT/mcp/kfactorydesk_mcp_ssh.php"
-printf '# kfactorydesk_mcp_ssh.php が読む接続先（このファイルは 600 にする）\nHETEML_SSH_HOST=server.example.co.jp\nHETEML_SSH_PORT=22\nHETEML_SSH_USER=user\nHETEML_SSH_PASS=\n' > "$KIT/mcp/kfactorydesk_mcp.env.example"
-if grep -rn -E 'kojima|exbridge/bin' "$KIT/mcp" "$KIT/solver" "$KIT/frepple" "$KIT/INSTALL.md"; then echo '社内のパスが残っている' >&2; exit 1; fi
+# AI の入口の SSH の中継（接続先は同じフォルダの kfactorydesk_mcp.env から読む）
+cp "$ROOT/mcp/kfactorydesk_mcp_ssh.php" "$KIT/mcp/"
+printf '# kfactorydesk_mcp_ssh.php が読む接続先（このファイルは 600 にする）\nSSH_HOST=server.example.co.jp\nSSH_PORT=22\nSSH_USER=user\nSSH_PASS=\n' > "$KIT/mcp/kfactorydesk_mcp.env.example"
+if grep -rn -E 'kojima|exbridge/bin|exbridge/web|heteml|aixec' "$KIT/mcp" "$KIT/solver" "$KIT/frepple" "$KIT/INSTALL.md"; then echo '社内のパスが残っている' >&2; exit 1; fi
 if find "$KIT" -name '.env' -o -name '*.sqlite' | grep .; then echo '.env かデータベースが入っている' >&2; exit 1; fi
 OUT="$ROOT/outputs/kfactorydesk-kit-$STAMP.zip"
 rm -f "$OUT"; (cd "$WORK" && zip -qr "$OUT" kfactorydesk)

@@ -63,7 +63,7 @@ grep -q '^APP_KEY=base64:' .env || { $PHP artisan config:clear >/dev/null; $PHP 
 # デモのパスワードは毎回 aixec/.env の値に合わせる
 grep -v -E '^(KFACTORYDESK_DEMO_PASSWORD|KFACTORYDESK_STORE_URL|KFACTORYDESK_ENGINE|KFACTORYDESK_ENGINE_FALLBACK|KFACTORYDESK_ORTOOLS_[A-Z]+|KFACTORYDESK_FREPPLE_[A-Z]+)=' .env > .env.tmp
 printf 'KFACTORYDESK_DEMO_PASSWORD=%s\n' '${KFACTORYDESK_DEMO_PASSWORD}' >> .env.tmp
-# 計画のエンジン: いつもは内蔵。OR-Tools と frePPLe は、このサーバーの入口（deploy/nginx-kfactorydesk-engines.conf）につなぎ、「組み直す」の窓で選ぶ。
+# 計画のエンジン: いつもは内蔵。OR-Tools と frePPLe は、このサーバーの共有の入口につなぎ、「組み直す」の窓で選ぶ。
 # つながらないときは内蔵で組む（毎時の初期化は内蔵なので、入口が止まっていてもデモは動く）
 printf 'KFACTORYDESK_ENGINE=frepple_ortools\nKFACTORYDESK_ENGINE_FALLBACK=true\nKFACTORYDESK_ORTOOLS_URL=%s\nKFACTORYDESK_ORTOOLS_TOKEN=%s\nKFACTORYDESK_ORTOOLS_SECONDS=10\nKFACTORYDESK_FREPPLE_URL=%s\nKFACTORYDESK_FREPPLE_USER=%s\nKFACTORYDESK_FREPPLE_PASSWORD=%s\nKFACTORYDESK_FREPPLE_SECRET=%s\n' '${KFACTORYDESK_DEMO_ORTOOLS_URL:-}' '${KFACTORYDESK_DEMO_ORTOOLS_TOKEN:-}' '${KFACTORYDESK_DEMO_FREPPLE_URL:-}' '${KFACTORYDESK_DEMO_FREPPLE_USER:-}' '${KFACTORYDESK_DEMO_FREPPLE_PASSWORD:-}' '${KFACTORYDESK_DEMO_FREPPLE_SECRET:-}' >> .env.tmp
 mv .env.tmp .env; chmod 600 .env

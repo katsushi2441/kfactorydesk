@@ -106,9 +106,8 @@ php artisan kfactorydesk:warehouse-sync [--ping]   # 倉庫管理（Kurage Wareh
 
 https://proto.exbridge.jp/kfactorydesk/ （架空の紙器の工場「くらげ紙器」のデータ・1時間ごとに元に戻る）
 
-`bash deploy/deploy_demo.sh` で置く（本体 `~/kfactorydesk_demo_app`・ログインの値は `aixec/.env` の `KFACTORYDESK_DEMO_PASSWORD`）。
-デモのいつものエンジンは frePPLe＋OR-Tools。OR-Tools と frePPLe は、このサーバー（0.3）で動いているものに、heteml の出口の番地からだけ通す入口（`deploy/nginx-kfactorydesk-engines.conf` → `/etc/nginx/conf.d/kfactorydesk-engines.conf`・18414 と 18415）でつなぎ、「組み直す」の窓で選ぶ。接続先と合言葉は `aixec/.env` の `KFACTORYDESK_DEMO_ORTOOLS_*`・`KFACTORYDESK_DEMO_FREPPLE_*`。入口やサービスが止まっているときは選択に出ず、内蔵だけで動く。frePPLe は手元の開発と同じ1つを使うので、手元で frePPLe の試験をしている間にデモで frePPLe を選ぶと、計画が混ざることがある。
-kdeck のゴール `kfactorydesk-demo-reset`（`kurage_web/backend/kfactorydesk_demo_reset_jobs.py`）が1時間ごとに見本へ戻す。
+デモのいつものエンジンは frePPLe＋OR-Tools で、「組み直す」の窓で選ぶ。エンジンのサービスが止まっているときは選択に出ず、内蔵だけで動く。
+公開デモの配置は `deploy/deploy_demo.sh`（当社の環境向け。接続先とパスワードは環境変数から読む）。
 説明ページの画面は、見本を入れ直した直後に `/usr/bin/python3 scripts/demo_screens.py <URL> <デモのパスワード>` で撮り直す（`demo/img/`）。
 
 ## 開発
