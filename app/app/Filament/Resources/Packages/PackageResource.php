@@ -58,7 +58,7 @@ class PackageResource extends Resource
             ->filters([
                 SelectFilter::make('rack_id')->label('棚')->options(fn () => Rack::orderBy('code')->get()->mapWithKeys(fn ($r) => [$r->id => $r->label()]))->searchable(),
                 TernaryFilter::make('shipped')->label('積み込み')->placeholder('まだのもの')->trueLabel('積み込み済み')->falseLabel('まだのもの')
-                    ->queries(true: fn ($q) => $q->whereNotNull('shipped_at'), false: fn ($q) => $q->whereNull('shipped_at'), blank: fn ($q) => $q->whereNull('shipped_at')),
+                    ->queries(true: fn ($query) => $query->whereNotNull('shipped_at'), false: fn ($query) => $query->whereNull('shipped_at'), blank: fn ($query) => $query->whereNull('shipped_at')),
             ])
             ->recordActions([
                 \Filament\Actions\Action::make('useUp')->label('使い切った')->color('gray')->requiresConfirmation()
